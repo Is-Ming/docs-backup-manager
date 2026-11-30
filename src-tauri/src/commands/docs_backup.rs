@@ -352,6 +352,68 @@ pub fn docs_restore_version(
     Ok(())
 }
 
+/// 项目详情"文件"页签：列出备份目录中该项目同步内容的文件清单。
+#[derive(serde::Serialize)]
+pub struct BackupFileRow {
+    pub path: String,
+    pub size: u64,
+    pub modified: String,
+}
+
+#[tauri::command]
+pub fn docs_list_backup_files(
+    store: State<'_, Arc<DocsStore>>,
+    name: String,
+) -> Result<Vec<BackupFileRow>, String> {
+    // SafetyGate：项目名只能是安全的子目录名
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || name == "." || name == ".."
+    {
+        return Err("无效的项目名".into());
+    }
+    let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
+    let dir = std::path::PathBuf::from(&settings.vault_path)
+        .join("backup")
+        .join(&name);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<BackupFileRow>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, base, out);
+            } else if let Ok(meta) = e.metadata() {
+                let rel = p
+                    .strip_prefix(base)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .and_then(|d| {
+                        chrono::DateTime::from_timestamp(d.as_secs() as i64, 0).map(|dt| {
+                            dt.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M")
+                                .to_string()
+                        })
+                    })
+                    .unwrap_or_default();
+                out.push(BackupFileRow {
+                    path: rel,
+                    size: meta.len(),
+                    modified,
+                });
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    walk(&dir, &dir, &mut rows);
+    rows.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(rows)
+}
+
 /// 首页近期动态。
 #[tauri::command]
 pub fn docs_recent_events(store: State<'_, Arc<DocsStore>>) -> Result<Vec<crate::core::docs_store::EventRecord>, String> {

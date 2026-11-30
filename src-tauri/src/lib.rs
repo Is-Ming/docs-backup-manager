@@ -1025,6 +1025,7 @@ pub fn run() {
             commands::docs_backup::docs_backup_now,
             commands::docs_backup::docs_list_versions,
             commands::docs_backup::docs_restore_version,
+            commands::docs_backup::docs_list_backup_files,
             commands::docs_backup::docs_recent_events,
             // Tools
             commands::tools::get_tool_status,

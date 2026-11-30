@@ -95,6 +95,13 @@ export function BackupCenter() {
   const [showDetailOpen, setShowDetailOpen] = useState(false);
   const [detailEntries, setDetailEntries] = useState<string[]>([]);
   const [detailCustom, setDetailCustom] = useState("");
+  const [detailTab, setDetailTab] = useState<"overview" | "files" | "history">("overview");
+  const [detailFiles, setDetailFiles] = useState<
+    { path: string; size: number; modified: string }[] | null
+  >(null);
+  const [detailVersions, setDetailVersions] = useState<
+    { sha: string; message: string; author: string; time: string }[] | null
+  >(null);
   const [bk, setBk] = useState<{
     remote: string | null;
     last_backup: string | null;
@@ -275,9 +282,44 @@ export function BackupCenter() {
       setDetailEntries([]);
     }
     setDetailCustom("");
+    setDetailTab("overview");
+    setDetailFiles(null);
+    setDetailVersions(null);
     setShowDetail(p);
     setShowDetailOpen(true);
   };
+
+  const restoreFromDetail = async (sha: string) => {
+    const picked = await openDialog({
+      directory: true,
+      multiple: false,
+      title: `选择导出目录（版本 ${sha} 将作为副本恢复到此处）`,
+    });
+    if (typeof picked !== "string" || !picked) return;
+    try {
+      await invoke("docs_restore_version", { sha, targetDir: picked });
+      toast.success(`版本 ${sha} 已导出到 ${picked}`);
+    } catch (e) {
+      toast.error(`恢复失败：${e}`);
+    }
+  };
+
+  // 切到"文件/历史"页签时懒加载
+  useEffect(() => {
+    if (!showDetailOpen || !showDetail) return;
+    if (detailTab === "files" && detailFiles === null) {
+      invoke<{ path: string; size: number; modified: string }[]>("docs_list_backup_files", {
+        name: showDetail.name,
+      })
+        .then(setDetailFiles)
+        .catch((e) => toast.error(`读取文件清单失败：${e}`));
+    }
+    if (detailTab === "history" && detailVersions === null) {
+      invoke<{ sha: string; message: string; author: string; time: string }[]>("docs_list_versions")
+        .then(setDetailVersions)
+        .catch((e) => toast.error(`读取备份历史失败：${e}`));
+    }
+  }, [detailTab, showDetailOpen, showDetail, detailFiles, detailVersions]);
 
   const toggleDetailEntry = (entry: string) => {
     setDetailEntries((prev) =>
@@ -719,7 +761,26 @@ export function BackupCenter() {
                 <X size={16} />
               </button>
             </div>
+            <div className="border-b border-[var(--color-border-subtle)] px-6 py-2">
+              <div className="inline-flex rounded-lg border border-[var(--color-border-subtle)] p-0.5">
+                {(["overview", "files", "history"] as const).map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => setDetailTab(t)}
+                    className={`rounded-md px-3.5 py-1.5 text-[13px] ${
+                      detailTab === t
+                        ? "bg-[var(--color-surface-active)] text-[var(--color-text-secondary)]"
+                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text-tertiary)]"
+                    }`}
+                  >
+                    {t === "overview" ? "概览" : t === "files" ? "文件" : "历史"}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="flex-1 overflow-y-auto px-6 py-4">
+            {detailTab === "overview" && (
+            <>
             {(() => {
               const st = states[showDetail.id];
               return (
@@ -804,6 +865,83 @@ export function BackupCenter() {
                 )}
               </div>
             </div>
+            </>
+            )}
+
+            {detailTab === "files" && showDetail && (
+              <div>
+                <p className="mb-2 text-[12px] text-[var(--color-text-muted)]">
+                  备份目录中该项目的同步内容（backup/{showDetail.name}/，只读展示）：
+                </p>
+                {detailFiles === null ? (
+                  <p className="py-6 text-center text-[13px] text-[var(--color-text-muted)]">加载中…</p>
+                ) : detailFiles.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-[var(--color-border-subtle)] py-6 text-center text-[13px] text-[var(--color-text-muted)]">
+                    还没有同步内容。回备份中心点一次"立即同步"后这里会列出文件。
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {detailFiles.map((f) => (
+                      <div
+                        key={f.path}
+                        className="flex items-center justify-between gap-3 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)] px-3 py-1.5"
+                      >
+                        <span
+                          className="min-w-0 truncate font-mono text-[12px] text-[var(--color-text-secondary)]"
+                          title={f.path}
+                        >
+                          {f.path}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-[var(--color-text-faint)]">
+                          {(f.size / 1024).toFixed(1)} KB · {f.modified}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {detailTab === "history" && (
+              <div>
+                <p className="mb-2 text-[12px] text-[var(--color-text-muted)]">
+                  备份历史（整个备份仓的版本，全项目共享同一备份时间；"恢复"会把该版本内容导出为副本，不动备份仓）：
+                </p>
+                {detailVersions === null ? (
+                  <p className="py-6 text-center text-[13px] text-[var(--color-text-muted)]">加载中…</p>
+                ) : detailVersions.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-[var(--color-border-subtle)] py-6 text-center text-[13px] text-[var(--color-text-muted)]">
+                    还没有备份版本。配置远端后每轮同步会自动生成。
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {detailVersions.map((v) => (
+                      <div
+                        key={v.sha}
+                        className="flex items-center justify-between gap-3 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)] px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-semibold text-[var(--color-text-secondary)]">
+                            {v.time.slice(0, 16)}
+                          </div>
+                          <div className="truncate text-[12px] text-[var(--color-text-muted)]">{v.message}</div>
+                          <div className="truncate text-[11px] text-[var(--color-text-faint)]">
+                            {v.author ? `${v.author} · ` : ""}
+                            {v.sha}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => restoreFromDetail(v.sha)}
+                          className="shrink-0 rounded-lg border border-[var(--color-border-subtle)] px-2 py-1 text-[12px] font-medium text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
+                        >
+                          恢复此版本
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             </div>
             <div className="flex justify-end gap-2 border-t border-[var(--color-border-subtle)] px-6 py-4">
               <button
