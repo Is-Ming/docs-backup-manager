@@ -16,6 +16,8 @@ import {
   XCircle,
   Clock,
   X,
+  Download,
+  Link2,
 } from "lucide-react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ToggleSwitch } from "../components/ToggleSwitch";
@@ -67,6 +69,28 @@ interface PreviewRow {
   dstExistingFiles: number;
 }
 
+/// 远端（注册表 + backup/）里的项目条目：含未关联项目
+interface RemoteProjectRow {
+  name: string;
+  claimed: boolean;
+  suggested_path: string | null;
+  origin_paths: string[];
+  include: string[];
+  last_remote_time: string | null;
+}
+
+/// 恢复报告（预览与执行共用）
+interface RestoreReport {
+  project: string;
+  target: string;
+  added: string[];
+  updated: string[];
+  renamed: [string, string][];
+  deleted: string[];
+  backup_dir: string | null;
+  dry_run: boolean;
+}
+
 const PRESET_ENTRIES = ["docs/", "openspec/", "AGENTS.md", ".codebuddy/", ".workbuddy/memory/"];
 
 const basenameOf = (p: string) =>
@@ -111,6 +135,16 @@ export function BackupCenter() {
     push_status: string | null;
   } | null>(null);
 
+  // 恢复与关联（跨设备）
+  const [remoteProjects, setRemoteProjects] = useState<RemoteProjectRow[]>([]);
+  const [restoreTarget, setRestoreTarget] = useState<ProjectRecord | null>(null);
+  const [restorePreview, setRestorePreview] = useState<RestoreReport | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [claimRow, setClaimRow] = useState<RemoteProjectRow | null>(null);
+  const [claimPath, setClaimPath] = useState("");
+  const [claimRestoreNow, setClaimRestoreNow] = useState(true);
+  const [claiming, setClaiming] = useState(false);
+
   // 注册表单
   const [formName, setFormName] = useState("");
   const [formPath, setFormPath] = useState("");
@@ -151,6 +185,9 @@ export function BackupCenter() {
           last_backup: string | null;
           push_status: string | null;
         }
+      );
+      setRemoteProjects(
+        await invoke<RemoteProjectRow[]>("docs_list_remote_projects")
       );
     } catch (e) {
       toast.error(`加载项目失败：${e}`);
@@ -274,6 +311,97 @@ export function BackupCenter() {
     } catch (e) {
       toast.error(`${p.name} 同步失败：${e}`);
       refresh();
+    }
+  };
+
+  // 恢复（备份目录 → 项目目录）：先拉取远端并生成预览，确认后执行
+  const openRestore = async (p: ProjectRecord) => {
+    setRestoring(true);
+    try {
+      const report = await invoke<RestoreReport>("docs_restore_project", {
+        name: p.name,
+        dryRun: true,
+      });
+      setRestorePreview(report);
+      setRestoreTarget(p);
+    } catch (e) {
+      toast.error(`生成恢复预览失败：${e}`);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const confirmRestore = async () => {
+    if (!restoreTarget) return;
+    setRestoring(true);
+    try {
+      const report = await invoke<RestoreReport>("docs_restore_project", {
+        name: restoreTarget.name,
+        dryRun: false,
+      });
+      toast.success(
+        `恢复完成：覆盖 ${report.updated.length} · 改名保留 ${report.renamed.length} · 删除 ${report.deleted.length} · 新增 ${report.added.length}` +
+          (report.backup_dir ? `（留底 ${report.backup_dir}）` : "（无变更）")
+      );
+      setShowRestoreClosed();
+      refresh();
+    } catch (e) {
+      toast.error(`恢复失败：${e}`);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const setShowRestoreClosed = () => {
+    setRestoreTarget(null);
+    setRestorePreview(null);
+  };
+
+  // 关联（远端项目 → 本机注册 + 可选立即恢复）
+  const openClaim = (row: RemoteProjectRow) => {
+    setClaimRow(row);
+    setClaimPath(row.suggested_path ?? "");
+    setClaimRestoreNow(true);
+  };
+
+  const browseClaimPath = async () => {
+    try {
+      const picked = await openDialog({ directory: true, multiple: false, title: "选择项目目录" });
+      if (typeof picked === "string" && picked) {
+        setClaimPath(picked);
+      }
+    } catch (e) {
+      toast.error(`打开目录选择器失败：${e}`);
+    }
+  };
+
+  const confirmClaim = async () => {
+    if (!claimRow) return;
+    const path = claimPath.trim();
+    if (!path) {
+      toast.error("请指定项目路径");
+      return;
+    }
+    setClaiming(true);
+    try {
+      const res = await invoke<{ id: number; report: RestoreReport | null }>(
+        "docs_claim_project",
+        { name: claimRow.name, path, restoreNow: claimRestoreNow }
+      );
+      if (res.report) {
+        const r = res.report;
+        toast.success(
+          `已关联 ${claimRow.name} 并完成恢复：覆盖 ${r.updated.length} · 改名保留 ${r.renamed.length} · 删除 ${r.deleted.length} · 新增 ${r.added.length}`
+        );
+      } else {
+        toast.success(`已关联 ${claimRow.name}（清单已继承，路径已回写注册表）`);
+      }
+      setClaimRow(null);
+      refresh();
+    } catch (e) {
+      toast.error(`关联失败：${e}`);
+    } finally {
+      setClaiming(false);
     }
   };
 
@@ -487,6 +615,16 @@ export function BackupCenter() {
                   >
                     {p.name}
                   </h3>
+                  <button
+                    title="以远端为准，把备份目录内容恢复到项目目录"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!restoring) openRestore(p);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--color-border)] px-2 py-0.5 text-[11px] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+                  >
+                    <Download size={11} /> 恢复
+                  </button>
                   <div className="relative shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
                     <button
                       title="更多操作"
@@ -587,6 +725,71 @@ export function BackupCenter() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* 未关联项目：远端有、本机没注册（虚线灰卡，不参与本机同步） */}
+      {remoteProjects.some((r) => !r.claimed) && (
+        <div className="mt-5">
+          <p className="mb-2 text-[12px] text-[var(--color-text-muted)]">
+            未关联项目（远端备份里有、本机未注册，不参与本机同步）
+          </p>
+          <div className="grid grid-cols-1 gap-4 opacity-80 md:grid-cols-2 xl:grid-cols-3">
+            {remoteProjects
+              .filter((r) => !r.claimed)
+              .map((r) => (
+                <div
+                  key={r.name}
+                  className="flex flex-col rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-surface)]"
+                >
+                  <div className="flex items-center gap-2.5 px-3.5 pb-1.5 pt-3">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-surface-active)]" />
+                    <h3
+                      className="min-w-0 flex-1 truncate text-[14px] font-semibold text-[var(--color-text-muted)]"
+                      title={r.name}
+                    >
+                      {r.name}
+                      <span className="ml-2 inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--color-border)] px-2 py-0 align-middle text-[11px] font-normal text-[var(--color-text-muted)]">
+                        未关联
+                      </span>
+                    </h3>
+                    <button
+                      onClick={() => openClaim(r)}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--color-border)] px-2 py-0.5 text-[11px] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+                    >
+                      <Link2 size={11} /> 关联
+                    </button>
+                  </div>
+                  <div className="px-3.5 pb-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {r.include.map((c) => (
+                        <span
+                          key={c}
+                          className="rounded-full border border-[var(--color-border-subtle)] bg-[var(--color-surface-hover)] px-2 py-0.5 font-mono text-[11px] text-[var(--color-text-tertiary)]"
+                        >
+                          {c}
+                        </span>
+                      ))}
+                    </div>
+                    {r.origin_paths.length > 0 && (
+                      <p
+                        className="mt-2 truncate text-[12px] text-[var(--color-text-muted)]"
+                        title={r.origin_paths.join(" · ")}
+                      >
+                        本机未注册 · 远端见过路径 {r.origin_paths[0]}
+                        {r.origin_paths.length > 1 && ` 等 ${r.origin_paths.length} 个`}
+                      </p>
+                    )}
+                  </div>
+                  <div className="mt-auto flex items-center justify-between gap-2 border-t border-[var(--color-border-faint)] px-3.5 py-2.5">
+                    <span className="text-[12px] text-[var(--color-text-muted)]">不参与本机同步</span>
+                    <span className="shrink-0 text-[12px] text-[var(--color-text-muted)]">
+                      远端最后备份 {r.last_remote_time ? r.last_remote_time.replace("T", " ").slice(0, 16) : "—"}
+                    </span>
+                  </div>
+                </div>
+              ))}
+          </div>
         </div>
       )}
 
@@ -733,6 +936,165 @@ export function BackupCenter() {
                 className="rounded-lg px-4 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
               >
                 关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 恢复确认对话框（备份目录 → 项目目录，dry-run 预览） */}
+      {restoreTarget && restorePreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <div className="w-[640px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
+            <h2 className="text-lg font-semibold">恢复「{restoreTarget.name}」</h2>
+            <p className="mt-2 text-[13px] text-[var(--color-text-secondary)]">
+              把备份目录中该项目的最新内容写回本机项目目录。方向：
+              <span className="font-mono">备份目录 → 项目目录</span>，<b>以远端为准</b>。
+            </p>
+            <div className="mt-3 grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-xs">
+              <span className="text-[var(--color-text-muted)]">项目路径</span>
+              <span className="truncate font-mono text-[12px]" title={restorePreview.target}>
+                {restorePreview.target}
+              </span>
+              <span className="text-[var(--color-text-muted)]">留底位置</span>
+              <span className="truncate font-mono text-[12px]">
+                {restorePreview.target}.pre-restore-&lt;时间戳&gt;/
+              </span>
+            </div>
+            <p className="mt-4 text-sm font-medium">将发生的变更预览（已拉取远端并比对，只展示不裁决）</p>
+            <div className="mt-1.5 max-h-[280px] overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="text-[var(--color-text-secondary)]">
+                  <tr className="border-b border-[var(--color-border)] text-left">
+                    <th className="w-16 py-1.5">动作</th>
+                    <th className="py-1.5">文件</th>
+                    <th className="w-40 py-1.5">说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {restorePreview.updated.map((rel) => (
+                    <tr key={`u-${rel}`} className="border-b border-[var(--color-border)]/50">
+                      <td className="py-1.5 text-[var(--color-accent)]">覆盖</td>
+                      <td className="py-1.5 pr-2 font-mono">{rel}</td>
+                      <td className="py-1.5 text-[var(--color-text-muted)]">本地落后于远端</td>
+                    </tr>
+                  ))}
+                  {restorePreview.renamed.map(([from, to]) => (
+                    <tr key={`r-${from}`} className="border-b border-[var(--color-border)]/50">
+                      <td className="py-1.5 text-amber-500">改名保留</td>
+                      <td className="py-1.5 pr-2 font-mono">
+                        {from} → {to.split("/").pop()}
+                      </td>
+                      <td className="py-1.5 text-[var(--color-text-muted)]">本机可能有修改，原文件改名保留</td>
+                    </tr>
+                  ))}
+                  {restorePreview.deleted.map((rel) => (
+                    <tr key={`d-${rel}`} className="border-b border-[var(--color-border)]/50">
+                      <td className="py-1.5 text-red-500">删除</td>
+                      <td className="py-1.5 pr-2 font-mono">{rel}</td>
+                      <td className="py-1.5 text-[var(--color-text-muted)]">远端已删除（留底可找回）</td>
+                    </tr>
+                  ))}
+                  {restorePreview.added.map((rel) => (
+                    <tr key={`a-${rel}`} className="border-b border-[var(--color-border)]/50">
+                      <td className="py-1.5 text-blue-500">新增</td>
+                      <td className="py-1.5 pr-2 font-mono">{rel}</td>
+                      <td className="py-1.5 text-[var(--color-text-muted)]">仅远端有</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-3 rounded-lg bg-[var(--color-surface-hover)] p-2.5 text-xs text-[var(--color-text-secondary)]">
+              恢复前受影响条目会整体留底；恢复后以 toast 报告"覆盖 N · 改名 N · 删除 N · 新增 N"。历史版本另存式恢复仍在"历史"页签。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={setShowRestoreClosed}
+                className="rounded-lg px-4 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
+              >
+                取消
+              </button>
+              <button
+                onClick={confirmRestore}
+                disabled={restoring}
+                className="rounded-lg bg-[var(--color-accent-dark)] px-4 py-2 text-sm whitespace-nowrap text-white hover:bg-[var(--color-accent)] disabled:opacity-50"
+              >
+                {restoring ? "恢复中…" : "开始恢复"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 关联项目对话框（新设备接入向导） */}
+      {claimRow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <div className="w-[560px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
+            <h2 className="text-lg font-semibold">关联「{claimRow.name}」</h2>
+            <p className="mt-2 text-[13px] text-[var(--color-text-secondary)]">
+              远端备份中有此项目，本机尚未注册。关联后：继承远端同步清单（
+              <span className="font-mono">{claimRow.include.join(" · ") || "默认清单"}</span>
+              ）并可立即恢复到本机。
+            </p>
+            <label className="mt-4 block text-sm">
+              <span className="text-[var(--color-text-secondary)]">
+                {claimRow.suggested_path
+                  ? "项目路径（已按原路径自动探测到，可修改）"
+                  : "项目路径（原路径在本机不存在，请手动指定）"}
+              </span>
+              <div className="mt-1 flex items-center gap-2">
+                <input
+                  value={claimPath}
+                  onChange={(e) => setClaimPath(e.target.value)}
+                  placeholder="例如 D:\\github\\ai-notes"
+                  className="w-full rounded-lg border border-[var(--color-border)] bg-transparent px-3 py-2 font-mono text-[12px] outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={browseClaimPath}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm hover:bg-[var(--color-surface-hover)]"
+                >
+                  <FolderOpen size={14} /> 浏览
+                </button>
+                <span
+                  className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-xs ${
+                    claimPath.trim() && claimPath.trim() === (claimRow.suggested_path ?? "")
+                      ? "border-[var(--color-accent-border)] bg-[var(--color-accent-bg)] text-[var(--color-accent)]"
+                      : "border-[var(--color-border)] text-[var(--color-text-muted)]"
+                  }`}
+                >
+                  {claimPath.trim() && claimPath.trim() === (claimRow.suggested_path ?? "")
+                    ? "✓ 探测到"
+                    : "手动指定"}
+                </span>
+              </div>
+            </label>
+            <p className="mt-2 text-xs text-[var(--color-text-secondary)]">
+              {claimRow.suggested_path
+                ? "远端注册表里其他设备用过此路径且本机存在——默认填入，仍可改成其他文件夹；改完的路径同样会回写注册表。"
+                : "确认后新路径会回写远端注册表（origin_paths 追加去重），其他设备两种路径都能自动探测。"}
+            </p>
+            <label className="mt-4 flex items-center justify-between text-sm">
+              <span>关联后立即恢复到该路径（推荐，关联即恢复）</span>
+              <ToggleSwitch checked={claimRestoreNow} onChange={() => setClaimRestoreNow((v) => !v)} />
+            </label>
+            <p className="mt-3 rounded-lg bg-[var(--color-surface-hover)] p-2.5 text-xs text-[var(--color-text-secondary)]">
+              继承的同步清单可随时在项目详情里修改；恢复遵循"以远端为准 + 冲突改名保留 + 受影响条目留底"规则。不立即恢复时，请先确认本机内容是旧版本再手动同步，避免旧内容覆盖远端。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setClaimRow(null)}
+                className="rounded-lg px-4 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
+              >
+                取消
+              </button>
+              <button
+                onClick={confirmClaim}
+                disabled={claiming}
+                className="rounded-lg bg-[var(--color-accent-dark)] px-4 py-2 text-sm whitespace-nowrap text-white hover:bg-[var(--color-accent)] disabled:opacity-50"
+              >
+                {claiming ? "关联中…" : claimRestoreNow ? "关联并恢复" : "仅关联"}
               </button>
             </div>
           </div>

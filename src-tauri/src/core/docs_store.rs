@@ -42,6 +42,8 @@ pub struct ProjectRecord {
     pub include_json: String,
     pub exclude_json: String,
     pub manage_git_exclude: bool,
+    /// 本项目在各设备上见过的路径（跨设备"按原路径探测"的数据来源）
+    pub origin_paths_json: String,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -154,6 +156,11 @@ impl DocsStore {
             );
             "#,
         )?;
+        // 旧库升级：projects 表追加 origin_paths_json 列（已存在则忽略）
+        let _ = conn.execute(
+            "ALTER TABLE projects ADD COLUMN origin_paths_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -352,7 +359,7 @@ impl DocsStore {
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, repo_path, enabled, include_json, exclude_json, manage_git_exclude
+            "SELECT id, name, repo_path, enabled, include_json, exclude_json, manage_git_exclude, origin_paths_json
              FROM projects ORDER BY name",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -364,6 +371,7 @@ impl DocsStore {
                 include_json: row.get(4)?,
                 exclude_json: row.get(5)?,
                 manage_git_exclude: row.get::<_, i64>(6)? != 0,
+                origin_paths_json: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -455,6 +463,31 @@ impl DocsStore {
             params![id, include_json],
         )?;
         Ok(())
+    }
+
+    /// 追加一条项目路径到 origin_paths（去重，跨设备"按原路径探测"数据源）。
+    pub fn append_project_origin_path(&self, id: i64, path: &str) -> Result<Vec<String>> {
+        let current: String = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT origin_paths_json FROM projects WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap_or_else(|_| "[]".into())
+        };
+        let mut paths: Vec<String> =
+            serde_json::from_str(&current).unwrap_or_default();
+        if !paths.iter().any(|p| p == path) {
+            paths.push(path.to_string());
+        }
+        let json = serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into());
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE projects SET origin_paths_json = ?2, updated_at = datetime('now','localtime') WHERE id = ?1",
+            params![id, json],
+        )?;
+        Ok(paths)
     }
 
     // ---------- sync state ----------

@@ -1029,6 +1029,9 @@ pub fn run() {
             commands::docs_backup::docs_list_backup_files,
             commands::docs_backup::docs_get_sync_history,
             commands::docs_backup::docs_recent_events,
+            commands::docs_backup::docs_list_remote_projects,
+            commands::docs_backup::docs_claim_project,
+            commands::docs_backup::docs_restore_project,
             // Tools
             commands::tools::get_tool_status,
             commands::tools::set_tool_enabled,

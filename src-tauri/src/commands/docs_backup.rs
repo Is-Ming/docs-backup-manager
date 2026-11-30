@@ -545,3 +545,207 @@ pub fn docs_preview_project(
     }
     Ok(serde_json::json!({ "rows": rows }))
 }
+
+// ================= 跨设备：远端项目一览 / 关联 / 恢复 =================
+
+/// 远端（注册表 projects.json + backup/ 目录）里的项目条目，供"恢复与关联"页展示。
+#[derive(serde::Serialize)]
+pub struct RemoteProjectRow {
+    pub name: String,
+    /// 本机是否已注册该项目
+    pub claimed: bool,
+    /// 注册表里记录的、本机真实存在的候选路径（按原路径探测命中）
+    pub suggested_path: Option<String>,
+    /// 注册表里记录的全部历史路径（探测未命中时供手动指路参考）
+    pub origin_paths: Vec<String>,
+    /// include 清单（注册表侧，关联时继承）
+    pub include: Vec<String>,
+    /// 远端最后备份时间（backup/<项目> 最后一次被 commit 的时间）
+    pub last_remote_time: Option<String>,
+}
+
+/// 远端项目一览：合并注册表条目与 backup/ 下有内容的目录（含未关联项目）。
+#[tauri::command]
+pub fn docs_list_remote_projects(
+    store: State<'_, Arc<DocsStore>>,
+) -> Result<Vec<RemoteProjectRow>, String> {
+    let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
+    let vault = std::path::PathBuf::from(&settings.vault_path);
+    let reg = docs_sync::read_registry(&vault);
+    let local = store.list_projects().map_err(|e| e.to_string())?;
+
+    let mut names: Vec<String> = reg.projects.iter().map(|p| p.name.clone()).collect();
+    if let Ok(rd) = std::fs::read_dir(vault.join("backup")) {
+        for e in rd.flatten() {
+            if e.path().is_dir() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    for name in names {
+        // SafetyGate：跳过不安全的目录名
+        if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+            || name == "."
+            || name == ".."
+        {
+            continue;
+        }
+        let claimed = local.iter().any(|p| p.name == name);
+        let reg_proj = reg.projects.iter().find(|p| p.name == name);
+        let origin_paths = reg_proj.map(|p| p.origin_paths.clone()).unwrap_or_default();
+        let suggested_path = origin_paths
+            .iter()
+            .find(|p| std::path::Path::new(p.as_str()).is_dir())
+            .cloned();
+        let last_remote_time = docs_sync::run_git(
+            &vault,
+            &["log", "-n", "1", "--pretty=format:%ci", "--", &format!("backup/{name}")],
+        )
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+        rows.push(RemoteProjectRow {
+            name,
+            claimed,
+            suggested_path,
+            origin_paths,
+            include: reg_proj.map(|p| p.include.clone()).unwrap_or_default(),
+            last_remote_time,
+        });
+    }
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(rows)
+}
+
+/// 关联远端项目到本机：注册项目（继承注册表 include）+ 路径回写注册表 +
+/// 可选立即恢复（拉取远端 → 备份目录 → 恢复到项目目录）。
+#[tauri::command]
+pub fn docs_claim_project(
+    store: State<'_, Arc<DocsStore>>,
+    app: tauri::AppHandle,
+    name: String,
+    path: String,
+    restore_now: bool,
+) -> Result<serde_json::Value, String> {
+    use tauri::Emitter;
+    let _guard = SYNC_LOCK
+        .try_lock()
+        .map_err(|_| "已有同步/备份任务在运行".to_string())?;
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name == "."
+        || name == ".."
+    {
+        return Err("无效的项目名".into());
+    }
+    let target = std::path::PathBuf::from(&path);
+    if !target.is_dir() {
+        return Err("项目路径不存在".into());
+    }
+    let local = store.list_projects().map_err(|e| e.to_string())?;
+    if local.iter().any(|p| p.name == name) {
+        return Err("该项目已在本机注册".into());
+    }
+    let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
+    let vault = std::path::PathBuf::from(&settings.vault_path);
+    let reg = docs_sync::read_registry(&vault);
+    // include 继承注册表；注册表没有记录则用默认清单
+    let include: Vec<String> = reg
+        .projects
+        .iter()
+        .find(|p| p.name == name)
+        .filter(|p| !p.include.is_empty())
+        .map(|p| p.include.clone())
+        .unwrap_or_else(|| {
+            serde_json::from_str(crate::core::docs_store::DEFAULT_INCLUDE_JSON).unwrap_or_default()
+        });
+    let include_json =
+        serde_json::to_string(&include).map_err(|e| e.to_string())?;
+
+    let id = store
+        .add_project(&name, &path, Some(&include_json), None, false)
+        .map_err(|e| e)?;
+    let _ = store.append_project_origin_path(id, &path);
+    let _ = docs_sync::registry_upsert_origin_path(&vault, &name, &path);
+
+    let mut report: Option<docs_sync::RestoreReport> = None;
+    if restore_now {
+        docs_sync::pull_vault(&vault, &settings).map_err(|e| format!("{e:#}"))?;
+        let r = docs_sync::restore_project(&vault, &name, &target, &include, false)
+            .map_err(|e| format!("{e:#}"))?;
+        let _ = store.upsert_state(&SyncStateRecord {
+            project_id: id,
+            last_sync: Some(
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            ),
+            push_status: Some("synced".into()),
+            ..Default::default()
+        });
+        report = Some(r);
+    }
+    let _ = store.record_event(
+        "project_claimed",
+        &format!("关联了项目 {name}（{}）", target.display()),
+    );
+    let _ = app.emit("docs-sync-done", ());
+    Ok(serde_json::json!({ "id": id, "report": report }))
+}
+
+/// 恢复单个项目：先拉取远端（备份目录 ← 远端），再 备份目录 → 项目目录。
+/// dry_run = true 时只返回预览报告，不写任何文件。
+#[tauri::command]
+pub fn docs_restore_project(
+    store: State<'_, Arc<DocsStore>>,
+    app: tauri::AppHandle,
+    name: String,
+    dry_run: bool,
+) -> Result<docs_sync::RestoreReport, String> {
+    use tauri::Emitter;
+    // 拉取会改动备份仓，dry-run 也用同一把并发锁
+    let _guard = SYNC_LOCK
+        .try_lock()
+        .map_err(|_| "已有同步/备份任务在运行".to_string())?;
+    let projects = store.list_projects().map_err(|e| e.to_string())?;
+    let project = projects
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or("项目未在本机注册")?
+        .clone();
+    let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
+    let vault = std::path::PathBuf::from(&settings.vault_path);
+    docs_sync::pull_vault(&vault, &settings).map_err(|e| format!("{e:#}"))?;
+    let entries: Vec<String> =
+        serde_json::from_str(&project.include_json).unwrap_or_default();
+    if entries.is_empty() {
+        return Err("该项目未配置同步清单".into());
+    }
+    let target = std::path::PathBuf::from(&project.repo_path);
+    let report = docs_sync::restore_project(&vault, &name, &target, &entries, dry_run)
+        .map_err(|e| format!("{e:#}"))?;
+    if !dry_run {
+        let _ = store.record_event(
+            "restore",
+            &format!(
+                "已恢复项目 {name}：覆盖 {} · 改名 {} · 删除 {} · 新增 {}",
+                report.updated.len(),
+                report.renamed.len(),
+                report.deleted.len(),
+                report.added.len()
+            ),
+        );
+        let _ = store.upsert_state(&SyncStateRecord {
+            project_id: project.id,
+            last_sync: Some(
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            ),
+            push_status: Some("synced".into()),
+            ..Default::default()
+        });
+        let _ = app.emit("docs-sync-done", ());
+    }
+    Ok(report)
+}

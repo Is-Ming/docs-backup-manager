@@ -337,6 +337,8 @@ pub fn run_batch(store: &DocsStore) -> BatchResult {
 
     // 软件自身维护 README.md 索引（§1.1 显式例外）
     let _ = write_vault_readme(&vault, &settings, &projects, &project_states);
+    // 软件自身维护跨设备注册表 projects.json（随批次 commit 推送）
+    let _ = sync_registry_from_store(&vault, store);
 
     result
 }
@@ -720,6 +722,513 @@ fn now_string_short() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
 
+// ================= 跨设备注册表 projects.json =================
+
+/// 注册表中的单个项目条目（随远端仓走，新设备克隆后即可获知）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct RegistryProject {
+    pub name: String,
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub origin_paths: Vec<String>,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct VaultRegistry {
+    #[serde(default)]
+    pub projects: Vec<RegistryProject>,
+}
+
+pub fn registry_path(vault: &Path) -> PathBuf {
+    vault.join("projects.json")
+}
+
+pub fn read_registry(vault: &Path) -> VaultRegistry {
+    std::fs::read_to_string(registry_path(vault))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn write_registry(vault: &Path, reg: &VaultRegistry) -> Result<()> {
+    std::fs::create_dir_all(vault)?;
+    let json = serde_json::to_string_pretty(reg)?;
+    std::fs::write(registry_path(vault), json)?;
+    Ok(())
+}
+
+/// 把本机注册信息同步进 projects.json（每轮备份时调用，随批次 commit 推送）。
+/// 本机已移除的项目从注册表中去掉（远端备份内容保留）。
+pub fn sync_registry_from_store(vault: &Path, store: &DocsStore) -> Result<()> {
+    let mut reg = read_registry(vault);
+    let projects = store.list_projects()?;
+    for p in &projects {
+        let include: Vec<String> = serde_json::from_str(&p.include_json).unwrap_or_default();
+        let origin_paths: Vec<String> =
+            serde_json::from_str(&p.origin_paths_json).unwrap_or_default();
+        if let Some(slot) = reg.projects.iter_mut().find(|r| r.name == p.name) {
+            slot.include = include;
+            for path in origin_paths {
+                if !slot.origin_paths.contains(&path) {
+                    slot.origin_paths.push(path);
+                }
+            }
+        } else {
+            reg.projects.push(RegistryProject {
+                name: p.name.clone(),
+                include,
+                origin_paths,
+            });
+        }
+    }
+    let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    reg.projects.retain(|r| names.contains(&r.name));
+    write_registry(vault, &reg)
+}
+
+/// 关联项目时把新路径回写进注册表（追加去重，第三台设备可探测）。
+pub fn registry_upsert_origin_path(vault: &Path, name: &str, path: &str) -> Result<()> {
+    let mut reg = read_registry(vault);
+    let slot = match reg.projects.iter_mut().find(|r| r.name == name) {
+        Some(s) => s,
+        None => {
+            reg.projects.push(RegistryProject {
+                name: name.to_string(),
+                ..Default::default()
+            });
+            reg.projects.last_mut().unwrap()
+        }
+    };
+    if !slot.origin_paths.iter().any(|p| p == path) {
+        slot.origin_paths.push(path.to_string());
+    }
+    write_registry(vault, &reg)
+}
+
+// ================= 拉取（远端 → 备份目录） =================
+
+/// git pull：fetch 后按本地/远端关系选择 fast-forward 或 merge；
+/// 无本地提交（新设备刚 init 的空仓）直接 reset 到远端；
+/// 历史无关（无共同祖先）抛 ERR_HISTORY_DIVERGED 专用错误。
+pub fn pull_vault(vault: &Path, settings: &BackupSettings) -> Result<()> {
+    if !vault.join(".git").exists() {
+        anyhow::bail!("备份目录不是 git 仓库，请先在备份页保存远端地址");
+    }
+    let branch = &settings.branch;
+    let origin_ref = format!("origin/{branch}");
+    run_git(vault, &["fetch", "origin", branch])?;
+    let has_head = run_git(vault, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    if !has_head {
+        // 新设备空仓：直接对齐远端
+        run_git(vault, &["reset", "--hard", &origin_ref])?;
+        let _ = run_git(vault, &["branch", "--set-upstream-to", &origin_ref, branch]);
+        return Ok(());
+    }
+    if run_git(vault, &["rev-parse", "HEAD", &origin_ref]) // 两引用相同则输出两行相同值
+        .map(|s| {
+            let lines: Vec<&str> = s.lines().collect();
+            lines.len() == 2 && lines[0] == lines[1]
+        })
+        .unwrap_or(false)
+    {
+        return Ok(()); // 已是最新
+    }
+    if run_git(vault, &["merge-base", "HEAD", &origin_ref]).is_err() {
+        anyhow::bail!(
+            "{ERR_HISTORY_DIVERGED}本地备份仓与远端历史无关，无法拉取，请先修复连接"
+        );
+    }
+    // 可 fast-forward 则 ff（本地无独立提交），否则常规 merge；冲突自动回滚
+    if run_git(vault, &["merge-base", "--is-ancestor", "HEAD", &origin_ref]).is_ok() {
+        run_git(vault, &["merge", "--ff-only", &origin_ref])?;
+    } else if run_git(vault, &["merge-base", "--is-ancestor", &origin_ref, "HEAD"]).is_ok() {
+        // 本地领先远端（未推送）：无需拉取
+    } else {
+        match run_git(vault, &["merge", "--no-edit", &origin_ref]) {
+            Ok(_) => {}
+            Err(me) => {
+                let _ = run_git(vault, &["merge", "--abort"]);
+                return Err(me).context("拉取远端变更失败（内容冲突，已自动回滚）");
+            }
+        }
+    }
+    Ok(())
+}
+
+// ================= 恢复（备份目录 → 项目目录，单项目） =================
+
+/// 单次恢复的报告（预览与执行共用同一结构）。
+#[derive(Debug, Default, serde::Serialize)]
+pub struct RestoreReport {
+    pub project: String,
+    pub target: String,
+    pub added: Vec<String>,
+    pub updated: Vec<String>,
+    /// (原路径, 改名保留路径)
+    pub renamed: Vec<(String, String)>,
+    pub deleted: Vec<String>,
+    /// 恢复前留底目录（仅执行时生成；整目录留底改为仅受影响 include 条目，理由：项目目录含整个代码仓，全量复制代价大且不必要）
+    pub backup_dir: Option<String>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug)]
+enum RestoreAction {
+    /// 备份文件 → 项目文件（目标不存在）
+    Add { src: PathBuf, dst: PathBuf, rel: String },
+    /// 本地文件只是落后于远端（mtime 更早、无本地修改迹象）：直接以远端覆盖
+    Overwrite { src: PathBuf, dst: PathBuf, rel: String },
+    /// 冲突：项目文件先改名保留，再以远端覆盖
+    RenameOverwrite {
+        src: PathBuf,
+        dst: PathBuf,
+        renamed_to: PathBuf,
+        rel: String,
+    },
+    /// 远端已删除（严格镜像）：删除项目文件
+    Delete { dst: PathBuf, rel: String },
+}
+
+/// 文件修改时间（用于"本地只是落后于远端"的判定；取不到返回 None）。
+fn mtime_time(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// 本地文件 mtime 是否严格早于远端文件（落后 = 直接覆盖；相等或更新 = 可能本地修改 → 冲突）。
+fn locally_stale(dst: &Path, src: &Path) -> bool {
+    match (mtime_time(dst), mtime_time(src)) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
+}
+
+/// 时间戳后缀（冲突改名用）：20261201
+fn today_stamp() -> String {
+    chrono::Local::now().format("%Y%m%d").to_string()
+}
+
+/// 为将要被覆盖/删除的项目文件生成"改名保留"路径：<stem>.local-<stamp><ext>，重名时追加序号。
+fn local_keep_path(dst: &Path) -> PathBuf {
+    let stem = dst
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = dst
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    for i in 0.. {
+        let name = if i == 0 {
+            format!("{stem}.local-{}{ext}", today_stamp())
+        } else {
+            format!("{stem}.local-{}-{i}{ext}", today_stamp())
+        };
+        let cand = parent.join(name);
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    unreachable!()
+}
+
+/// 逐字节比较两个文件是否内容相同（先比大小，再分块比对）。
+fn files_equal(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = [0u8; 64 * 1024];
+    let mut bb = [0u8; 64 * 1024];
+    loop {
+        let na = std::io::Read::read(&mut fa, &mut ba).unwrap_or(0);
+        let nb = std::io::Read::read(&mut fb, &mut bb).unwrap_or(0);
+        if na != nb {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+        if ba[..na] != bb[..nb] {
+            return false;
+        }
+    }
+}
+
+/// 递归收集目录下 相对路径 -> 绝对路径。
+fn walk_files(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk_files(&p, base, out);
+        } else if let Ok(rel) = p.strip_prefix(base) {
+            out.push((rel.to_string_lossy().replace('\\', "/"), p));
+        }
+    }
+}
+
+/// 递归复制文件（保留目录结构）。
+fn copy_file(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(src, dst)?;
+    Ok(())
+}
+
+/// 递归复制目录（留底用）。
+fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    let mut files = Vec::new();
+    walk_files(src, src, &mut files);
+    for (_, f) in &files {
+        let target = dst.join(f.strip_prefix(src).unwrap_or(f));
+        copy_file(f, &target)?;
+    }
+    Ok(())
+}
+
+/// 计算单个 include 条目的恢复计划（不落盘）。
+/// 返回动作列表。报告里的 rel 一律为"条目名/相对路径"形式（如 docs/new.md）。
+fn plan_entry(
+    entry: &str,      // 原始 include 条目（如 "docs/"、"AGENTS.md"）
+    src_entry: &Path, // 备份侧：backup/<项目>/<条目名>
+    dst_entry: &Path, // 项目侧：<项目路径>/<条目>
+    renamed_keys: &mut Vec<String>,
+) -> Result<Vec<RestoreAction>> {
+    let entry_label = entry.trim().trim_end_matches('/').replace('\\', "/");
+    let mut actions = Vec::new();
+    if !src_entry.exists() {
+        return Ok(actions); // 备份中没有此条目：跳过（不删除项目里的）
+    }
+    if !dst_entry.exists() {
+        // 整条目新增
+        if src_entry.is_dir() {
+            let mut files = Vec::new();
+            walk_files(src_entry, src_entry, &mut files);
+            for (rel, sp) in files {
+                actions.push(RestoreAction::Add {
+                    src: sp,
+                    dst: dst_entry.join(&rel),
+                    rel: format!("{entry_label}/{rel}"),
+                });
+            }
+        } else {
+            actions.push(RestoreAction::Add {
+                src: src_entry.to_path_buf(),
+                dst: dst_entry.to_path_buf(),
+                rel: entry_label.clone(),
+            });
+        }
+        return Ok(actions);
+    }
+    // 两侧都有：逐文件比对
+    if src_entry.is_dir() && dst_entry.is_dir() {
+        let mut src_files = Vec::new();
+        walk_files(src_entry, src_entry, &mut src_files);
+        let mut dst_files = Vec::new();
+        walk_files(dst_entry, dst_entry, &mut dst_files);
+        for (rel, sp) in &src_files {
+            let dp = dst_entry.join(rel);
+            let full_rel = format!("{entry_label}/{rel}");
+            if !dp.exists() {
+                actions.push(RestoreAction::Add {
+                    src: sp.clone(),
+                    dst: dp,
+                    rel: full_rel,
+                });
+            } else if files_equal(sp, &dp) {
+                // 内容一致：跳过
+            } else if locally_stale(&dp, sp) {
+                // 本地只是落后于远端（未本地修改）：直接覆盖
+                actions.push(RestoreAction::Overwrite {
+                    src: sp.clone(),
+                    dst: dp,
+                    rel: full_rel,
+                });
+            } else {
+                let keep = local_keep_path(&dp);
+                renamed_keys.push(format!("{}", dp.to_string_lossy().replace('\\', "/")));
+                actions.push(RestoreAction::RenameOverwrite {
+                    src: sp.clone(),
+                    dst: dp,
+                    renamed_to: keep,
+                    rel: full_rel,
+                });
+            }
+        }
+        // 严格镜像：项目里有、备份里没有的文件 → 删除（改名保留的除外）
+        for (rel, dp) in &dst_files {
+            if !src_files.iter().any(|(r, _)| r == rel) {
+                let key = format!("{}", dp.to_string_lossy().replace('\\', "/"));
+                if renamed_keys.contains(&key) {
+                    continue; // 刚改名保留的本机版本不删
+                }
+                actions.push(RestoreAction::Delete {
+                    dst: dp.clone(),
+                    rel: format!("{entry_label}/{rel}"),
+                });
+            }
+        }
+    } else if src_entry.is_file() && dst_entry.is_file() {
+        if files_equal(src_entry, dst_entry) {
+            // 一致：跳过
+        } else if locally_stale(dst_entry, src_entry) {
+            actions.push(RestoreAction::Overwrite {
+                src: src_entry.to_path_buf(),
+                dst: dst_entry.to_path_buf(),
+                rel: entry_label,
+            });
+        } else {
+            let keep = local_keep_path(dst_entry);
+            renamed_keys.push(format!("{}", dst_entry.to_string_lossy().replace('\\', "/")));
+            actions.push(RestoreAction::RenameOverwrite {
+                src: src_entry.to_path_buf(),
+                dst: dst_entry.to_path_buf(),
+                renamed_to: keep,
+                rel: entry_label,
+            });
+        }
+    } else {
+        // 一侧是文件另一侧是目录：以远端为准，先删除项目侧再整体复制
+        anyhow::bail!(
+            "条目类型冲突：备份侧与项目侧同名但类型不同（文件/目录），请手动处理：{}",
+            dst_entry.display()
+        );
+    }
+    Ok(actions)
+}
+
+/// 恢复单个项目：备份目录 → 项目目录。
+/// dry_run = true 时只计算变更报告，不写任何文件（恢复确认弹窗的预览）。
+/// 规则：以远端为准 + 冲突改名保留 + 执行前整目录留底（受影响条目）。
+pub fn restore_project(
+    vault: &Path,
+    project_name: &str, // SafetyGate：调用方保证是安全子目录名
+    target: &Path,      // 项目根目录（必须已存在）
+    entries: &[String],
+    dry_run: bool,
+) -> Result<RestoreReport> {
+    if !target.is_dir() {
+        anyhow::bail!("项目路径不存在：{}", target.display());
+    }
+    let backup_dir = vault.join("backup").join(project_name);
+    let mut report = RestoreReport {
+        project: project_name.to_string(),
+        target: target.to_string_lossy().into_owned(),
+        dry_run,
+        ..Default::default()
+    };
+    // ① 计划阶段：汇总所有条目的动作
+    let mut all_actions: Vec<RestoreAction> = Vec::new();
+    let mut affected_dst_entries: Vec<PathBuf> = Vec::new(); // 需要留底的条目
+    let mut renamed_keys: Vec<String> = Vec::new();
+    for entry in entries {
+        let src_entry = backup_dir.join(
+            Path::new(entry)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| entry.clone()),
+        );
+        let dst_entry = target.join(entry);
+        let acts = plan_entry(entry, &src_entry, &dst_entry, &mut renamed_keys)?;
+        if !acts.is_empty() {
+            if dst_entry.exists() {
+                affected_dst_entries.push(dst_entry);
+            }
+            all_actions.extend(acts);
+        }
+    }
+    if all_actions.is_empty() {
+        return Ok(report); // 无变更
+    }
+    // ② 报告填充
+    for a in &all_actions {
+        match a {
+            RestoreAction::Add { rel, .. } => report.added.push(rel.clone()),
+            RestoreAction::Overwrite { rel, .. } => report.updated.push(rel.clone()),
+            RestoreAction::RenameOverwrite { dst, renamed_to, .. } => report.renamed.push((
+                dst.to_string_lossy().replace('\\', "/"),
+                renamed_to.to_string_lossy().replace('\\', "/"),
+            )),
+            RestoreAction::Delete { rel, .. } => report.deleted.push(rel.clone()),
+        }
+    }
+    if dry_run {
+        return Ok(report);
+    }
+    // ③ 留底：把受影响条目当前状态复制到 <项目>.pre-restore-<时间戳>/
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let keep_root = target.with_file_name(format!(
+        "{}.pre-restore-{}",
+        target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "project".into()),
+        stamp
+    ));
+    std::fs::create_dir_all(&keep_root)?;
+    for e in &affected_dst_entries {
+        let name = e
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "entry".into());
+        if e.is_dir() {
+            copy_dir(e, &keep_root.join(name))?;
+        } else {
+            copy_file(e, &keep_root.join(name))?;
+        }
+    }
+    report.backup_dir = Some(keep_root.to_string_lossy().replace('\\', "/"));
+    // ④ 执行阶段：先改名保留，再覆盖/新增，最后删除
+    for a in &all_actions {
+        match a {
+            RestoreAction::Add { src, dst, .. } => copy_file(src, dst)?,
+            RestoreAction::Overwrite { src, dst, .. } => copy_file(src, dst)?,
+            RestoreAction::RenameOverwrite {
+                src,
+                dst,
+                renamed_to,
+                ..
+            } => {
+                std::fs::rename(dst, renamed_to)?;
+                copy_file(src, dst)?;
+            }
+            RestoreAction::Delete { dst, .. } => {
+                let _ = std::fs::remove_file(dst);
+            }
+        }
+    }
+    // 清空目录收尾：删除因镜像而变空的目录（自底向上）
+    for e in &affected_dst_entries {
+        if e.is_dir() {
+            remove_empty_dirs(e);
+        }
+    }
+    Ok(report)
+}
+
+/// 自底向上删除空目录。
+fn remove_empty_dirs(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            remove_empty_dirs(&p);
+        }
+    }
+    if std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(false) {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// 后台调度：按设置间隔自动同步（auto_mode=on 时）。独立线程循环。
 pub fn start_scheduler(store: std::sync::Arc<DocsStore>) {
     std::thread::spawn(move || {
@@ -755,4 +1264,130 @@ pub fn start_scheduler(store: std::sync::Arc<DocsStore>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    fn write(p: &Path, s: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    }
+
+    /// 备份侧先写、项目侧后写需要隔开时间以保证 mtime 严格有序。
+    fn small_pause() {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+
+    #[test]
+    fn restore_adds_overwrites_renames_and_deletes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        let backup = vault.join("backup").join("p1");
+        let target = tmp.path().join("proj");
+        std::fs::create_dir_all(&target).unwrap();
+
+        // 项目侧先写：a.md 是上次同步后未改动过的旧状态（mtime 更早 → 直接覆盖）
+        write(&target.join("docs").join("a.md"), "local-old");
+        small_pause();
+        // 备份侧后写：模拟另一台设备把 a.md 新版本推到了备份仓（mtime 更新）
+        write(&backup.join("docs").join("a.md"), "remote-a-v2");
+        write(&backup.join("docs").join("new.md"), "remote-new");
+        small_pause();
+        // b.md 本地修改（项目侧后写 → mtime 更新 → 冲突改名保留）、gone.md 将被删
+        write(&backup.join("docs").join("b.md"), "remote-b");
+        small_pause();
+        write(&target.join("docs").join("b.md"), "local-edit");
+        write(&target.join("docs").join("gone.md"), "x");
+
+        let report =
+            restore_project(&vault, "p1", &target, &["docs/".to_string()], false).unwrap();
+        assert_eq!(report.added, vec!["docs/new.md".to_string()]);
+        assert_eq!(report.updated, vec!["docs/a.md".to_string()]);
+        assert_eq!(report.deleted, vec!["docs/gone.md".to_string()]);
+        assert_eq!(report.renamed.len(), 1);
+        assert!(report.renamed[0].0.ends_with("docs/b.md"));
+        assert!(report.renamed[0].1.contains(".local-"));
+        assert!(report.backup_dir.is_some());
+
+        // 落盘校验
+        assert_eq!(std::fs::read_to_string(target.join("docs/a.md")).unwrap(), "remote-a-v2");
+        assert_eq!(std::fs::read_to_string(target.join("docs/new.md")).unwrap(), "remote-new");
+        assert!(!target.join("docs/gone.md").exists());
+        let keep_path = target.join("docs").join(&report.renamed[0].1.rsplit('/').next().unwrap());
+        assert_eq!(std::fs::read_to_string(keep_path).unwrap(), "local-edit");
+        // 留底目录包含 docs 原状
+        let keep_root = report.backup_dir.unwrap();
+        assert!(std::fs::read_to_string(
+            std::path::PathBuf::from(&keep_root).join("docs").join("gone.md")
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn restore_dry_run_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        let backup = vault.join("backup").join("p1");
+        let target = tmp.path().join("proj");
+        std::fs::create_dir_all(&target).unwrap();
+        write(&backup.join("docs").join("a.md"), "remote");
+        write(&target.join("docs").join("a.md"), "local-edit");
+        small_pause();
+
+        let report =
+            restore_project(&vault, "p1", &target, &["docs/".to_string()], true).unwrap();
+        assert_eq!(report.renamed.len(), 1);
+        assert!(report.backup_dir.is_none());
+        // 未落盘
+        assert_eq!(std::fs::read_to_string(target.join("docs/a.md")).unwrap(), "local-edit");
+        assert!(target
+            .with_file_name("proj.pre-restore-20")
+            .parent()
+            .and_then(|p| p.read_dir().ok())
+            .map(|d| d
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().starts_with("proj.pre-restore")))
+            .unwrap_or(true));
+    }
+
+    #[test]
+    fn restore_noop_when_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        let backup = vault.join("backup").join("p1");
+        let target = tmp.path().join("proj");
+        std::fs::create_dir_all(&target).unwrap();
+        write(&backup.join("docs").join("a.md"), "same");
+        small_pause();
+        write(&target.join("docs").join("a.md"), "same");
+        let report =
+            restore_project(&vault, "p1", &target, &["docs/".to_string()], false).unwrap();
+        assert!(report.added.is_empty() && report.renamed.is_empty() && report.deleted.is_empty());
+        assert!(report.backup_dir.is_none());
+    }
+
+    #[test]
+    fn registry_roundtrip_and_upsert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(&vault).unwrap();
+        let mut reg = VaultRegistry::default();
+        reg.projects.push(RegistryProject {
+            name: "a".into(),
+            include: vec!["docs/".into()],
+            origin_paths: vec!["D://x//a".into()],
+        });
+        write_registry(&vault, &reg).unwrap();
+        registry_upsert_origin_path(&vault, "a", "D://x//a").unwrap(); // 去重
+        registry_upsert_origin_path(&vault, "a", "F://y//a").unwrap(); // 追加
+        registry_upsert_origin_path(&vault, "b", "D://x//b").unwrap(); // 新条目
+        let reg = read_registry(&vault);
+        let a = reg.projects.iter().find(|p| p.name == "a").unwrap();
+        assert_eq!(a.origin_paths, vec!["D://x//a".to_string(), "F://y//a".to_string()]);
+        let b = reg.projects.iter().find(|p| p.name == "b").unwrap();
+        assert!(b.include.is_empty());
+        assert_eq!(reg.projects.len(), 2);
+    }
 }
