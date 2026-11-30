@@ -312,6 +312,28 @@ impl DocsStore {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// 单项目恢复历史：从全局事件流按消息前缀过滤该项目的恢复/关联记录
+    /// （详情抽屉"历史 → 恢复"子页签）。
+    pub fn restore_events(&self, project_name: &str) -> Result<Vec<EventRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT ts, kind, message FROM events
+             WHERE (kind = 'restore' AND message LIKE ?1)
+                OR (kind = 'project_claimed' AND message LIKE ?2)
+             ORDER BY id DESC LIMIT 20",
+        )?;
+        let restored = format!("已恢复项目 {project_name}：%");
+        let claimed = format!("关联了项目 {project_name}（%");
+        let rows = stmt.query_map(params![restored, claimed], |row| {
+            Ok(EventRecord {
+                ts: row.get(0)?,
+                kind: row.get(1)?,
+                message: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     // ---------- 单项目同步历史（详情抽屉"同步历史"块） ----------
 
     /// 记录一次该项目的同步轮次结果（有变更或失败才记，避免每轮刷屏）。

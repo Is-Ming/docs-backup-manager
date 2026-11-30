@@ -70,7 +70,7 @@ export function Sidebar() {
       </nav>
 
       <div className="px-4 py-3 text-[11px] text-[var(--color-text-secondary)]">
-        项目文档 · 单向 · 保真 · 自动同步
+        项目文档 · 多设备可恢复
       </div>
     </aside>
   );

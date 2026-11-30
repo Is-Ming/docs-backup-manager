@@ -503,6 +503,19 @@ pub fn docs_recent_events(store: State<'_, Arc<DocsStore>>) -> Result<Vec<crate:
     store.recent_events(20).map_err(|e| e.to_string())
 }
 
+/// 项目详情"历史 → 恢复"子页签：该项目的恢复/关联记录。
+#[tauri::command]
+pub fn docs_restore_history(
+    store: State<'_, Arc<DocsStore>>,
+    name: String,
+) -> Result<Vec<crate::core::docs_store::EventRecord>, String> {
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || name == "." || name == ".."
+    {
+        return Err("无效的项目名".into());
+    }
+    store.restore_events(&name).map_err(|e| e.to_string())
+}
+
 /// 注册向导预览：按传入的 include 清单列出映射与目标现存文件数（dry-run 语义）。
 #[tauri::command]
 pub fn docs_preview_project(

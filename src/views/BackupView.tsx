@@ -199,7 +199,7 @@ export function BackupView() {
         <div>
           <h1 className="app-page-title">备份</h1>
           <p className="app-page-subtitle">
-            备份 = 备份目录 → 远端 git 仓库（整个备份仓每轮合并为 1 个 commit，全项目同一备份时间）。同步操作在
+            备份目录 → 远端 git 仓库。同步操作在
             <button className="text-[var(--color-accent)] hover:underline" onClick={() => navigate("/center")}>
               备份中心
             </button>
