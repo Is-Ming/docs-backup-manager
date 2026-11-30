@@ -1,0 +1,5 @@
+# windows-gnu 下构建 cdylib：当 rustc 未显式给出导出表时，MinGW ld 会自动导出
+# 全部静态库符号，数量超过 PE 导出表 16 位序数上限（65535）导致
+# "export ordinal too large"。显式关闭自动导出（实际导出仍走 rustc 的导出表）。
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--exclude-libs=ALL"]

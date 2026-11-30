@@ -602,7 +602,7 @@ export function BackupCenter() {
         </span>
       </div>
 
-      {/* 项目卡片（对齐 skills-manager skill 卡片） */}
+      {/* 项目卡片 */}
       {projects.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--color-border)] py-16 text-[var(--color-text-secondary)]">
           <Archive size={36} className="opacity-40" />
