@@ -7,7 +7,6 @@ import { toast } from "sonner";
 import {
   Archive,
   FolderOpen,
-  Info,
   MoreHorizontal,
   Plus,
   RefreshCw,
@@ -642,16 +641,6 @@ export function BackupCenter() {
                   >
                     {p.name}
                   </h3>
-                  <button
-                    title="以远端为准，把备份目录内容恢复到项目目录"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!restoring) openRestore(p);
-                    }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:bg-[var(--color-surface-hover)]"
-                  >
-                    <Download size={12} /> 恢复
-                  </button>
                   <div className="relative shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
                     <button
                       title="更多操作"
@@ -681,11 +670,12 @@ export function BackupCenter() {
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            openDetail(p);
+                            setMenuOpenId(null);
+                            if (!restoring) openRestore(p);
                           }}
                           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
                         >
-                          <Info size={13} className="opacity-70" /> 查看详情
+                          <Download size={13} className="opacity-70" /> 恢复（以远端为准）
                         </button>
                         <button
                           onClick={(e) => {
