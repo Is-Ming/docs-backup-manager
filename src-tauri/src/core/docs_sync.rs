@@ -164,7 +164,7 @@ pub fn run_batch(store: &DocsStore) -> BatchResult {
             result.skipped += 1;
             continue;
         }
-        match sync_one_project(&vault, project) {
+        match sync_one_project(&vault, project, Some(store)) {
             Ok((added, deleted)) => {
                 result.synced += 1;
                 result.added += added;
@@ -265,9 +265,13 @@ pub fn run_batch(store: &DocsStore) -> BatchResult {
 }
 
 /// 注册后的首次同步：只同步该项目本身，git 批次由下一轮统一收口。
-pub fn run_batch_first_time(vault: &Path, project: &ProjectRecord) -> Result<(i64, i64)> {
+pub fn run_batch_first_time(
+    vault: &Path,
+    project: &ProjectRecord,
+    store: Option<&DocsStore>,
+) -> Result<(i64, i64)> {
     std::fs::create_dir_all(vault.join("backup"))?;
-    sync_one_project(vault, project)
+    sync_one_project(vault, project, store)
 }
 
 /// 手动"立即备份"的结果。
@@ -396,9 +400,16 @@ pub fn restore_version(vault: &Path, sha: &str, target: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sync_one_project(vault: &Path, project: &ProjectRecord) -> Result<(i64, i64)> {
+fn sync_one_project(
+    vault: &Path,
+    project: &ProjectRecord,
+    store: Option<&DocsStore>,
+) -> Result<(i64, i64)> {
     let repo = PathBuf::from(&project.repo_path);
     if !repo.is_dir() {
+        if let Some(s) = store {
+            let _ = s.record_sync_history(project.id, 0, 0, false, Some("项目路径不存在"));
+        }
         return Err(anyhow!("项目路径不存在：{}", repo.display()));
     }
     let entries: Vec<String> = serde_json::from_str(&project.include_json)
@@ -417,10 +428,24 @@ fn sync_one_project(vault: &Path, project: &ProjectRecord) -> Result<(i64, i64)>
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let (a, d) = robocopy_mirror(&src, &dst)
-            .with_context(|| format!("同步 {} → {}", src.display(), dst.display()))?;
+        let (a, d) = match robocopy_mirror(&src, &dst) {
+            Ok(x) => x,
+            Err(e) => {
+                if let Some(s) = store {
+                    let msg = format!("{}：{e:#}", src.display());
+                    let _ = s.record_sync_history(project.id, 0, 0, false, Some(&msg));
+                }
+                return Err(e)
+                    .with_context(|| format!("同步 {} → {}", src.display(), dst.display()));
+            }
+        };
         added += a;
         deleted += d;
+    }
+    if let Some(s) = store {
+        if added + deleted > 0 {
+            let _ = s.record_sync_history(project.id, added, deleted, true, None);
+        }
     }
     Ok((added, deleted))
 }

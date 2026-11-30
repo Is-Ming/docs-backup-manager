@@ -41,7 +41,7 @@ pub fn docs_add_project(
     let vault = std::path::PathBuf::from(&settings.vault_path);
     let projects = store.list_projects().map_err(|e| e.to_string())?;
     if let Some(project) = projects.iter().find(|p| p.id == id) {
-        match docs_sync::run_batch_first_time(&vault, project) {
+        match docs_sync::run_batch_first_time(&vault, project, Some(&store)) {
             Ok((added, deleted)) => {
                 let _ = store.upsert_state(&SyncStateRecord {
                     project_id: id,
@@ -140,7 +140,7 @@ pub fn docs_sync_one(
         .find(|p| p.id == id)
         .ok_or_else(|| "项目不存在".to_string())?
         .clone();
-    match docs_sync::run_batch_first_time(&vault, &project) {
+    match docs_sync::run_batch_first_time(&vault, &project, Some(&store)) {
         Ok((added, deleted)) => {
             let _ = store.upsert_state(&SyncStateRecord {
                 project_id: id,
@@ -412,6 +412,15 @@ pub fn docs_list_backup_files(
     walk(&dir, &dir, &mut rows);
     rows.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(rows)
+}
+
+/// 项目详情"同步历史"块：该项目最近 N 次同步记录（有变更或失败才记）。
+#[tauri::command]
+pub fn docs_get_sync_history(
+    store: State<'_, Arc<DocsStore>>,
+    project_id: i64,
+) -> Result<Vec<crate::core::docs_store::SyncHistoryRow>, String> {
+    store.sync_history(project_id, 20).map_err(|e| e.to_string())
 }
 
 /// 首页近期动态。

@@ -87,6 +87,16 @@ pub struct EventRecord {
     pub message: String,
 }
 
+/// 单项目同步历史行（详情抽屉"同步历史"块）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SyncHistoryRow {
+    pub ts: String,
+    pub added: i64,
+    pub deleted: i64,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
 pub struct DocsStore {
     conn: Mutex<Connection>,
 }
@@ -132,6 +142,15 @@ impl DocsStore {
                 ts TEXT NOT NULL DEFAULT (datetime('now','localtime')),
                 kind TEXT NOT NULL,
                 message TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sync_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL,
+                ts TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                added INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                ok INTEGER NOT NULL DEFAULT 1,
+                error TEXT
             );
             "#,
         )?;
@@ -281,6 +300,48 @@ impl DocsStore {
                 ts: row.get(0)?,
                 kind: row.get(1)?,
                 message: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    // ---------- 单项目同步历史（详情抽屉"同步历史"块） ----------
+
+    /// 记录一次该项目的同步轮次结果（有变更或失败才记，避免每轮刷屏）。
+    pub fn record_sync_history(
+        &self,
+        project_id: i64,
+        added: i64,
+        deleted: i64,
+        ok: bool,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO sync_history (project_id, added, deleted, ok, error) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, added, deleted, ok as i64, error],
+        )?;
+        // 全表只保留最近 200 条
+        conn.execute(
+            "DELETE FROM sync_history WHERE id NOT IN (SELECT id FROM sync_history ORDER BY id DESC LIMIT 200)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn sync_history(&self, project_id: i64, limit: i64) -> Result<Vec<SyncHistoryRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT ts, added, deleted, ok, error FROM sync_history
+             WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![project_id, limit], |row| {
+            Ok(SyncHistoryRow {
+                ts: row.get(0)?,
+                added: row.get(1)?,
+                deleted: row.get(2)?,
+                ok: row.get::<_, i64>(3)? != 0,
+                error: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

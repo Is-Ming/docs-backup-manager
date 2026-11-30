@@ -102,6 +102,9 @@ export function BackupCenter() {
   const [detailVersions, setDetailVersions] = useState<
     { sha: string; message: string; author: string; time: string }[] | null
   >(null);
+  const [detailSyncHistory, setDetailSyncHistory] = useState<
+    { ts: string; added: number; deleted: number; ok: boolean; error: string | null }[] | null
+  >(null);
   const [bk, setBk] = useState<{
     remote: string | null;
     last_backup: string | null;
@@ -285,6 +288,7 @@ export function BackupCenter() {
     setDetailTab("overview");
     setDetailFiles(null);
     setDetailVersions(null);
+    setDetailSyncHistory(null);
     setShowDetail(p);
     setShowDetailOpen(true);
   };
@@ -314,12 +318,20 @@ export function BackupCenter() {
         .then(setDetailFiles)
         .catch((e) => toast.error(`读取文件清单失败：${e}`));
     }
+    if (detailTab === "overview" && detailSyncHistory === null && showDetail) {
+      invoke<{ ts: string; added: number; deleted: number; ok: boolean; error: string | null }[]>(
+        "docs_get_sync_history",
+        { projectId: showDetail.id }
+      )
+        .then(setDetailSyncHistory)
+        .catch((e) => toast.error(`读取同步历史失败：${e}`));
+    }
     if (detailTab === "history" && detailVersions === null) {
       invoke<{ sha: string; message: string; author: string; time: string }[]>("docs_list_versions")
         .then(setDetailVersions)
         .catch((e) => toast.error(`读取备份历史失败：${e}`));
     }
-  }, [detailTab, showDetailOpen, showDetail, detailFiles, detailVersions]);
+  }, [detailTab, showDetailOpen, showDetail, detailFiles, detailVersions, detailSyncHistory]);
 
   const toggleDetailEntry = (entry: string) => {
     setDetailEntries((prev) =>
@@ -864,6 +876,52 @@ export function BackupCenter() {
                   <span className="text-xs text-red-500">清单为空，请至少选择一个条目</span>
                 )}
               </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  onClick={applyDetail}
+                  className="rounded-lg bg-[var(--color-accent-dark)] px-4 py-2 text-sm text-white hover:bg-[var(--color-accent)]"
+                >
+                  应用并同步
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <div className="text-sm text-[var(--color-text-secondary)]">同步历史</div>
+              <p className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
+                本项目最近的同步记录（有变更或失败才记录）：
+              </p>
+              {detailSyncHistory === null ? (
+                <p className="py-6 text-center text-[13px] text-[var(--color-text-muted)]">加载中…</p>
+              ) : detailSyncHistory.length === 0 ? (
+                <div className="mt-1.5 rounded-md border border-dashed border-[var(--color-border-subtle)] py-6 text-center text-[13px] text-[var(--color-text-muted)]">
+                  还没有同步记录。
+                </div>
+              ) : (
+                <div className="mt-1.5 space-y-1.5">
+                  {detailSyncHistory.map((h, i) => (
+                    <div
+                      key={`${h.ts}-${i}`}
+                      className="flex items-center justify-between gap-3 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)] px-3 py-2"
+                    >
+                      <span className="shrink-0 text-[13px] font-semibold text-[var(--color-text-secondary)]">
+                        {h.ts.slice(0, 16)}
+                      </span>
+                      {h.ok ? (
+                        <span className="shrink-0 font-mono text-[12px] text-[var(--color-text-muted)]">
+                          <span className="text-[var(--color-accent)]">+{h.added}</span>
+                          {" / "}
+                          <span className="text-red-500">-{h.deleted}</span>
+                        </span>
+                      ) : (
+                        <span className="min-w-0 truncate text-[12px] text-red-500" title={h.error ?? ""}>
+                          失败：{h.error}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             </>
             )}
@@ -943,18 +1001,12 @@ export function BackupCenter() {
               </div>
             )}
             </div>
-            <div className="flex justify-end gap-2 border-t border-[var(--color-border-subtle)] px-6 py-4">
+            <div className="flex justify-end border-t border-[var(--color-border-subtle)] px-6 py-4">
               <button
                 onClick={() => setShowDetailOpen(false)}
                 className="rounded-lg px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
               >
-                取消
-              </button>
-              <button
-                onClick={applyDetail}
-                className="rounded-lg bg-[var(--color-accent-dark)] px-4 py-2 text-sm text-white hover:bg-[var(--color-accent)]"
-              >
-                应用并同步
+                关闭
               </button>
             </div>
           </>
