@@ -1097,7 +1097,6 @@ pub fn run() {
             commands::settings::get_central_repo_warnings,
             commands::settings::set_central_repo_path,
             commands::settings::open_central_repo_folder,
-            commands::settings::check_app_update,
             commands::settings::update_install_blocker,
             commands::settings::get_diagnostic_info,
             commands::settings::get_recent_log_excerpt,
