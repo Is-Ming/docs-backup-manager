@@ -92,6 +92,7 @@ export function BackupCenter() {
   const [showPreview, setShowPreview] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<number | null>(null);
   const [showDetail, setShowDetail] = useState<ProjectRecord | null>(null);
+  const [showDetailOpen, setShowDetailOpen] = useState(false);
   const [detailEntries, setDetailEntries] = useState<string[]>([]);
   const [detailCustom, setDetailCustom] = useState("");
   const [bk, setBk] = useState<{
@@ -275,6 +276,7 @@ export function BackupCenter() {
     }
     setDetailCustom("");
     setShowDetail(p);
+    setShowDetailOpen(true);
   };
 
   const toggleDetailEntry = (entry: string) => {
@@ -306,7 +308,7 @@ export function BackupCenter() {
       });
       await invoke("docs_sync_one", { id: showDetail.id });
       toast.success("清单已更新并完成同步");
-      setShowDetail(null);
+      setShowDetailOpen(false);
       refresh();
     } catch (e) {
       toast.error(`操作失败：${e}`);
@@ -683,22 +685,41 @@ export function BackupCenter() {
         </div>
       )}
 
-      {/* 项目详情对话框 */}
-      {showDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="w-[560px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
-            <h2 className="text-lg font-semibold">
-              {showDetail.name}
-              <span
-                className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 align-middle text-xs ${
-                  showDetail.enabled
-                    ? "border border-[var(--color-accent-border)] bg-[var(--color-accent-bg)] text-[var(--color-accent)]"
-                    : "border border-[var(--color-border)] text-[var(--color-text-muted)]"
-                }`}
+      {/* 项目详情抽屉（右侧滑出，与设计稿一致） */}
+      <div
+        className={`fixed inset-0 z-40 bg-black/40 transition-opacity duration-200 ${
+          showDetailOpen ? "opacity-100" : "pointer-events-none opacity-0"
+        }`}
+        onClick={() => setShowDetailOpen(false)}
+      />
+      <div
+        className={`fixed inset-y-0 right-0 z-50 flex w-[620px] max-w-[92vw] flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)] shadow-2xl transition-transform duration-200 ${
+          showDetailOpen ? "translate-x-0" : "translate-x-full"
+        }`}
+      >
+        {showDetail && (
+          <>
+            <div className="flex items-start justify-between border-b border-[var(--color-border-subtle)] px-6 py-4">
+              <h2 className="text-lg font-semibold">
+                {showDetail.name}
+                <span
+                  className={`ml-2 inline-flex items-center rounded-full px-2 py-0.5 align-middle text-xs ${
+                    showDetail.enabled
+                      ? "border border-[var(--color-accent-border)] bg-[var(--color-accent-bg)] text-[var(--color-accent)]"
+                      : "border border-[var(--color-border)] text-[var(--color-text-muted)]"
+                  }`}
+                >
+                  {showDetail.enabled ? "已启用" : "已停用"}
+                </span>
+              </h2>
+              <button
+                onClick={() => setShowDetailOpen(false)}
+                className="rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-secondary)]"
               >
-                {showDetail.enabled ? "已启用" : "已停用"}
-              </span>
-            </h2>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-6 py-4">
             {(() => {
               const st = states[showDetail.id];
               return (
@@ -783,9 +804,10 @@ export function BackupCenter() {
                 )}
               </div>
             </div>
-            <div className="mt-5 flex justify-end gap-2">
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[var(--color-border-subtle)] px-6 py-4">
               <button
-                onClick={() => setShowDetail(null)}
+                onClick={() => setShowDetailOpen(false)}
                 className="rounded-lg px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
               >
                 取消
@@ -797,9 +819,9 @@ export function BackupCenter() {
                 应用并同步
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </div>
 
       {/* 移除确认 */}
       <ConfirmDialog
