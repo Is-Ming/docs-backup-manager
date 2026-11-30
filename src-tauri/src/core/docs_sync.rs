@@ -119,6 +119,83 @@ pub fn run_git(vault: &Path, args: &[&str]) -> Result<String> {
     Ok(stdout)
 }
 
+/// "本地备份仓与远端历史无关"专用错误前缀：前端据此弹出修复对话框。
+pub const ERR_HISTORY_DIVERGED: &str = "GIT_HISTORY_DIVERGED: ";
+
+/// push 失败是否属于"远端已 ahead"类被拒（可 fetch + merge 后重试）。
+fn is_push_rejected(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}");
+    msg.contains("non-fast-forward")
+        || msg.contains("fetch first")
+        || msg.contains("[rejected]")
+        || msg.contains("failed to push some refs")
+}
+
+const PUSH_ATTEMPTS: usize = 3;
+
+/// push + 被拒自动重试（参考 skills-manager git_backup §9 并发收敛）：
+/// 另一设备先推送导致被拒时，fetch → merge → 再 push，最多 3 次；
+/// 无共同祖先（历史无关）时不自动合并，抛 ERR_HISTORY_DIVERGED 专用错误。
+fn push_with_retry(vault: &Path, branch: &str) -> Result<()> {
+    let origin_ref = format!("origin/{branch}");
+    for attempt in 0..PUSH_ATTEMPTS {
+        match run_git(vault, &["push", "origin", branch]) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                if !is_push_rejected(&e) || attempt + 1 == PUSH_ATTEMPTS {
+                    return Err(e);
+                }
+                log::info!(
+                    "docs-backup: push rejected (attempt {}), fetch & merge retry",
+                    attempt + 1
+                );
+                run_git(vault, &["fetch", "origin", branch])?;
+                if run_git(vault, &["merge-base", "HEAD", &origin_ref]).is_err() {
+                    anyhow::bail!(
+                        "{ERR_HISTORY_DIVERGED}本地备份仓与远端历史无关，无法自动合并，需要修复连接"
+                    );
+                }
+                match run_git(vault, &["merge", "--no-edit", &origin_ref]) {
+                    Ok(_) => {}
+                    Err(me) => {
+                        let _ = run_git(vault, &["merge", "--abort"]);
+                        return Err(me).context("合并远端变更失败（内容冲突，已自动回滚）");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 备份仓与远端的健康关系（纯本地判定，无网络操作，基于最近一次 fetch 的引用）。
+/// 返回：no_repo / no_remote / no_upstream / unrelated_histories / healthy。
+pub fn detect_upstream_health(vault: &Path, settings: &BackupSettings) -> String {
+    if !vault.join(".git").exists() {
+        return "no_repo".into();
+    }
+    if settings.remote.is_none() {
+        return "no_remote".into();
+    }
+    let origin_ref = format!("origin/{}", settings.branch);
+    if run_git(vault, &["rev-parse", "--verify", &origin_ref]).is_err() {
+        return "no_upstream".into();
+    }
+    if run_git(vault, &["merge-base", "HEAD", &origin_ref]).is_err() {
+        return "unrelated_histories".into();
+    }
+    "healthy".into()
+}
+
+/// 探测远端分支是否已有提交（网络操作）。Ok(false) = 空仓 / 无该分支；
+/// Err = 不可达或认证失败（调用方应降级为"照现状"，不阻塞保存）。
+pub fn probe_remote_has_commits(vault: &Path, remote: &str, branch: &str) -> Result<bool> {
+    std::fs::create_dir_all(vault)?;
+    let out = run_git(vault, &["ls-remote", remote, &format!("refs/heads/{branch}")])
+        .with_context(|| format!("探测远端仓库失败：{remote}"))?;
+    Ok(!out.trim().is_empty())
+}
+
 /// 批次结果统计。
 #[derive(Debug, Default, serde::Serialize)]
 pub struct BatchResult {
@@ -313,7 +390,7 @@ pub fn run_backup_now(store: &DocsStore) -> Result<(bool, bool, Option<String>)>
     let mut pushed = false;
     let mut push_err: Option<String> = None;
     if settings.remote.is_some() {
-        match run_git(&vault, &["push", "origin", &settings.branch]) {
+        match push_with_retry(&vault, &settings.branch) {
             Ok(_) => pushed = true,
             Err(e) => push_err = Some(format!("{e:#}")),
         }
@@ -348,9 +425,23 @@ pub fn run_backup_now(store: &DocsStore) -> Result<(bool, bool, Option<String>)>
     Ok((committed, pushed, sha))
 }
 
-/// 保存远端时确保备份目录是 git 仓库：没有则初始化（main 分支）并提交首个版本，
+/// 保存远端时 ensure_git_repo 的探测结论。
+pub enum EnsureRemoteOutcome {
+    /// 正常就绪：远端为空、或本地历史与远端一致（可正常推拉）。
+    Ready,
+    /// 远端已有提交且与本地历史无关（如 GitHub 建仓时自动生成的 README、
+    /// 或另一设备的备份）：不 push，交由用户选择修复方式。
+    HistoryConflict,
+}
+
+/// 保存远端时确保备份目录是 git 仓库：没有则初始化并提交首个版本，
 /// 然后写入/更新 origin 远端。远端为空则只保证仓库存在。
-pub fn ensure_git_repo(vault: &Path, remote: Option<&str>) -> Result<()> {
+/// 配置了远端时先探测远端分支：已有提交且与本地历史无关 → HistoryConflict。
+pub fn ensure_git_repo(
+    vault: &Path,
+    remote: Option<&str>,
+    branch: &str,
+) -> Result<EnsureRemoteOutcome> {
     std::fs::create_dir_all(vault)?;
     if !vault.join(".git").exists() {
         if run_git(vault, &["init", "-b", "main"]).is_err() {
@@ -365,19 +456,47 @@ pub fn ensure_git_repo(vault: &Path, remote: Option<&str>) -> Result<()> {
             run_git(vault, &["commit", "-m", "backup: init"])?;
         }
     }
-    if let Some(r) = remote {
-        if !r.trim().is_empty() {
-            let has_origin = run_git(vault, &["remote"])
-                .map(|s| s.lines().any(|l| l.trim() == "origin"))
-                .unwrap_or(false);
-            if has_origin {
-                run_git(vault, &["remote", "set-url", "origin", r])?;
+    let Some(r) = remote else {
+        return Ok(EnsureRemoteOutcome::Ready);
+    };
+    if r.trim().is_empty() {
+        return Ok(EnsureRemoteOutcome::Ready);
+    }
+    let has_origin = run_git(vault, &["remote"])
+        .map(|s| s.lines().any(|l| l.trim() == "origin"))
+        .unwrap_or(false);
+    if has_origin {
+        run_git(vault, &["remote", "set-url", "origin", r])?;
+    } else {
+        run_git(vault, &["remote", "add", "origin", r])?;
+    }
+    // 探测远端分支：已有提交且与本地历史无关 → 交由用户修复（设计稿"保存远端时的探测分支"）
+    let has_local_commits = run_git(vault, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    let origin_ref = format!("origin/{branch}");
+    let conflict = match probe_remote_has_commits(vault, r, branch) {
+        Ok(false) => false,
+        Ok(true) => {
+            let fetched = run_git(vault, &["fetch", "origin", branch]).is_ok();
+            let remote_ref_ok = run_git(vault, &["rev-parse", "--verify", &origin_ref]).is_ok();
+            if !has_local_commits {
+                true // 本地还是空仓而远端已有内容：恢复优先
             } else {
-                run_git(vault, &["remote", "add", "origin", r])?;
+                fetched
+                    && remote_ref_ok
+                    && run_git(vault, &["merge-base", "HEAD", &origin_ref]).is_err()
             }
         }
+        Err(e) => {
+            // 远端不可达/认证失败：不阻塞保存，备份时再报真实错误
+            log::warn!("docs-backup: probe remote failed (continuing): {e:#}");
+            false
+        }
+    };
+    if conflict {
+        Ok(EnsureRemoteOutcome::HistoryConflict)
+    } else {
+        Ok(EnsureRemoteOutcome::Ready)
     }
-    Ok(())
 }
 
 /// 把某个备份版本的内容导出到目标目录（副本恢复：不动备份仓当前状态，
@@ -397,6 +516,63 @@ pub fn restore_version(vault: &Path, sha: &str, target: &Path) -> Result<()> {
     opts.force().target_dir(target);
     repo.checkout_tree(&obj, Some(&mut opts))
         .map_err(|e| anyhow!("导出版本失败：{e}"))?;
+    Ok(())
+}
+
+/// 修复方式 A："保留本机内容，覆盖远端"——未提交内容先 commit 兜底，
+/// 然后强制推送并建立跟踪（-u）。适用：远端是刚建的空仓（如只有 GitHub
+/// 建仓时自动生成的 README），或确认远端内容已过时。
+pub fn fix_force_push(vault: &Path, settings: &BackupSettings) -> Result<()> {
+    std::fs::create_dir_all(vault)?;
+    if !vault.join(".git").exists() {
+        anyhow::bail!("备份目录还不是 git 仓库，请先保存远端地址");
+    }
+    run_git(vault, &["add", "-A"]).ok();
+    let staged = Command::new("git")
+        .args(["diff", "--cached", "--quiet"])
+        .current_dir(vault)
+        .output()?;
+    if staged.status.code() != Some(0) {
+        run_git(
+            vault,
+            &["commit", "-m", &format!("backup: fix (force align) {}", now_string_short())],
+        )?;
+    }
+    run_git(vault, &["push", "-f", "-u", "origin", &settings.branch])
+        .map_err(|e| e.context("强制推送失败"))?;
+    Ok(())
+}
+
+/// 修复方式 B："以远端为准，恢复本机"——旧备份目录整个改名保留
+/// （<原名>.old-时间戳），再从远端克隆回原路径。本机未推送的内容都在旧目录里。
+pub fn fix_restore_from_remote(vault: &Path, settings: &BackupSettings) -> Result<()> {
+    let remote = settings
+        .remote
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow!("未配置远端地址"))?;
+    if vault.join(".git").exists() {
+        // 兜底：尽力把未提交内容先 commit
+        run_git(vault, &["add", "-A"]).ok();
+        let _ = run_git(vault, &["commit", "-m", "backup: save before restore-from-remote"]);
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base = vault
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "docs-vault".into());
+    let old = vault.with_file_name(format!("{base}.old-{stamp}"));
+    if old.exists() {
+        anyhow::bail!("旧备份目录已存在：{}", old.display());
+    }
+    std::fs::rename(vault, &old)
+        .with_context(|| format!("保留旧备份目录失败：{}", old.display()))?;
+    let parent = vault.parent().unwrap_or_else(|| Path::new("."));
+    run_git(
+        parent,
+        &["clone", "--branch", &settings.branch, remote, &vault.to_string_lossy()],
+    )
+    .with_context(|| format!("从远端克隆失败；原备份目录已保留在 {}", old.display()))?;
     Ok(())
 }
 
@@ -488,7 +664,7 @@ fn batch_git_backup(
         return Ok((true, false, None)); // 本地 git 仓：commit 即备份完成
     }
     let branch = &settings.branch;
-    match run_git(vault, &["push", "origin", branch]) {
+    match push_with_retry(vault, branch) {
         Ok(_) => {
             let sha = run_git(vault, &["rev-parse", "--short", "HEAD"])
                 .ok()

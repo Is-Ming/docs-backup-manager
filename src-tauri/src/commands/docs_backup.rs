@@ -202,16 +202,28 @@ pub fn docs_set_settings(
     auto_mode: Option<bool>,
     auto_backup: Option<bool>,
     interval_minutes: Option<i64>,
-) -> Result<(), String> {
-    // 配置远端时确保备份目录已初始化为 git 仓库并写入 origin
+) -> Result<serde_json::Value, String> {
+    // 配置远端时确保备份目录已初始化为 git 仓库并写入 origin；
+    // 探测到远端已有提交且与本地历史无关 → 返回 historyConflict，前端弹修复框
+    let mut history_conflict = false;
     if let Some(r) = &remote {
         if !r.trim().is_empty() {
-            let vault = store
-                .get_backup_settings()
-                .map(|s| s.vault_path)
-                .unwrap_or_default();
-            docs_sync::ensure_git_repo(std::path::Path::new(&vault), Some(r))
-                .map_err(|e| e.to_string())?;
+            let current = store.get_backup_settings().map_err(|e| e.to_string())?;
+            let vault = current.vault_path;
+            let branch_name = branch
+                .as_deref()
+                .filter(|b| !b.is_empty())
+                .unwrap_or(&current.branch);
+            match docs_sync::ensure_git_repo(
+                std::path::Path::new(&vault),
+                Some(r),
+                branch_name,
+            )
+            .map_err(|e| e.to_string())?
+            {
+                docs_sync::EnsureRemoteOutcome::HistoryConflict => history_conflict = true,
+                docs_sync::EnsureRemoteOutcome::Ready => {}
+            }
         }
     }
     store
@@ -223,10 +235,11 @@ pub fn docs_set_settings(
             auto_backup,
             interval_minutes,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "historyConflict": history_conflict }))
 }
 
-/// 备份页状态：备份仓 git 信息 + 最近备份结果 + 体积/版本数。
+/// 备份页状态：备份仓 git 信息 + 最近备份结果 + 体积/版本数 + 远端健康状态。
 #[derive(serde::Serialize)]
 pub struct BackupStatus {
     pub is_repo: bool,
@@ -238,6 +251,8 @@ pub struct BackupStatus {
     pub last_error: Option<String>,
     pub size_bytes: u64,
     pub version_count: i64,
+    /// healthy / no_repo / no_remote / no_upstream / unrelated_histories
+    pub upstream_health: String,
 }
 
 fn dir_size(dir: &std::path::Path) -> u64 {
@@ -276,6 +291,12 @@ pub fn docs_get_backup_status(store: State<'_, Arc<DocsStore>>) -> Result<Backup
         last_error: state.last_error,
         size_bytes: if vault.exists() { dir_size(&vault) } else { 0 },
         version_count,
+        upstream_health: if is_repo {
+            let s2 = store.get_backup_settings().map_err(|e| e.to_string())?;
+            docs_sync::detect_upstream_health(&vault, &s2)
+        } else {
+            "no_repo".to_string()
+        },
     })
 }
 
@@ -288,8 +309,61 @@ pub fn docs_backup_now(
     use tauri::Emitter;
     let _guard = SYNC_LOCK.try_lock().map_err(|_| "已有同步/备份任务在运行".to_string())?;
     let (committed, pushed, sha) = docs_sync::run_backup_now(&store).map_err(|e| e.to_string())?;
+    // push 失败且本地与远端历史无关 → 返回专用错误，前端弹修复对话框
+    if !pushed {
+        let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
+        let vault = std::path::PathBuf::from(&settings.vault_path);
+        if docs_sync::detect_upstream_health(&vault, &settings) == "unrelated_histories" {
+            return Err(format!(
+                "{}本地备份仓与远端历史无关，无法推送，请先修复连接",
+                docs_sync::ERR_HISTORY_DIVERGED
+            ));
+        }
+    }
     let _ = app.emit("docs-sync-done", ());
     Ok(docs_sync::BackupOutcome { committed, pushed, sha })
+}
+
+/// Git 历史修复（设计稿"修复同步配置"对话框，二选一）：
+/// mode = "force_push"（保留本机内容，覆盖远端）| "restore_from_remote"（以远端为准，恢复本机）。
+#[tauri::command]
+pub fn docs_fix_git_history(
+    store: State<'_, Arc<DocsStore>>,
+    app: tauri::AppHandle,
+    mode: String,
+) -> Result<serde_json::Value, String> {
+    use tauri::Emitter;
+    let _guard = SYNC_LOCK
+        .try_lock()
+        .map_err(|_| "已有同步/备份任务在运行".to_string())?;
+    let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
+    let vault = std::path::PathBuf::from(&settings.vault_path);
+    match mode.as_str() {
+        "force_push" => docs_sync::fix_force_push(&vault, &settings).map_err(|e| e.to_string())?,
+        "restore_from_remote" => {
+            docs_sync::fix_restore_from_remote(&vault, &settings).map_err(|e| e.to_string())?
+        }
+        _ => return Err("无效的修复方式".into()),
+    }
+    // 修复后统一刷新备份仓状态：成功推送/对齐 → push_status = pushed
+    let sha = docs_sync::run_git(&vault, &["rev-parse", "--short", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string());
+    let _ = store.set_backup_state(&crate::core::docs_store::BackupState {
+        last_backup: Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
+        push_status: Some("pushed".into()),
+        last_commit: sha,
+        last_error: None,
+    });
+    let _ = store.record_event(
+        "backup_fixed",
+        &format!(
+            "Git 历史冲突已修复（{}）",
+            if mode == "force_push" { "覆盖远端" } else { "恢复本机" }
+        ),
+    );
+    let _ = app.emit("docs-sync-done", ());
+    Ok(serde_json::json!({ "ok": true, "mode": mode }))
 }
 
 /// 备份历史：最近 30 个 commit（整个备份仓，全项目共享）。

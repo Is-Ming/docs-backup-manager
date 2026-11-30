@@ -1023,6 +1023,7 @@ pub fn run() {
             commands::docs_backup::docs_preview_project,
             commands::docs_backup::docs_get_backup_status,
             commands::docs_backup::docs_backup_now,
+            commands::docs_backup::docs_fix_git_history,
             commands::docs_backup::docs_list_versions,
             commands::docs_backup::docs_restore_version,
             commands::docs_backup::docs_list_backup_files,
