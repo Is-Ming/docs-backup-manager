@@ -1,0 +1,55 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    name: Build (Windows-x64)
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          # Windows 上缓存保存偶发因文件占用失败，把成功的构建标红；
+          # 发版构建频率低，跳过保存以免误报。
+          save-if: false
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build with Tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'docs-backup-manager v__VERSION__'
+          releaseBody: 'Windows x64 安装包（NSIS）。首次运行如遇 SmartScreen 提示，点击“更多信息 → 仍要运行”。'
+          # 先建 draft，检查无误后手动发布
+          releaseDraft: true
+          prerelease: false
+          args: --target x86_64-pc-windows-msvc
