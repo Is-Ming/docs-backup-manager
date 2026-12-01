@@ -75,6 +75,8 @@ export function HomeView() {
   }, []);
 
   useEffect(() => {
+    // refresh 内的 setState 均发生在 await 之后，规则无法识别异步边界，定点豁免
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     refresh();
     invoke<BackupSettings>("docs_get_settings").then(setSettings).catch(() => {});
     const unlisten = listen("docs-sync-done", () => refresh());

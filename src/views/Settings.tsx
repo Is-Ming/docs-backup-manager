@@ -35,6 +35,8 @@ export function Settings() {
   }, []);
 
   useEffect(() => {
+    // load 内的 setState 均发生在 await 之后，规则无法识别异步边界，定点豁免
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load();
   }, [load]);
 
