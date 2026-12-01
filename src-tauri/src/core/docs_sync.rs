@@ -59,10 +59,20 @@ fn robocopy_mirror(src: &Path, dst: &Path) -> Result<(i64, i64)> {
     collect_files(dst, dst, &mut before);
 
     // /MIR 镜像（目标多余文件将被删除）；/R:1 /W:1 重试；/NFL /NDL /NP 精简输出
-    let output = Command::new("robocopy")
+    let mut command = Command::new("robocopy");
+    command
         .arg(src)
         .arg(dst)
-        .args(["/MIR", "/R:1", "/W:1", "/NFL", "/NDL", "/NP"])
+        .args(["/MIR", "/R:1", "/W:1", "/NFL", "/NDL", "/NP"]);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW：否则每次同步都会闪一个控制台窗口
+        command.creation_flags(0x0800_0000);
+    }
+
+    let output = command
         .output()
         .map_err(|e| anyhow!("robocopy 启动失败：{e}"))?;
     let stdout = decode_output(&output.stdout);
@@ -101,9 +111,17 @@ fn target_for_entry(project_dir: &Path, entry: &str) -> PathBuf {
 }
 
 pub fn run_git(vault: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(vault)
+    let mut command = Command::new("git");
+    command.args(args).current_dir(vault);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW：否则每次状态刷新都会闪一个控制台窗口
+        command.creation_flags(0x0800_0000);
+    }
+
+    let output = command
         .output()
         .map_err(|e| anyhow!("git 启动失败：{e}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -117,6 +135,20 @@ pub fn run_git(vault: &Path, args: &[&str]) -> Result<String> {
         ));
     }
     Ok(stdout)
+}
+
+/// `git diff --cached --quiet`：有暂存变更时退出码非 0。仅用于探测，输出被忽略。
+fn git_diff_quiet(dir: &Path) -> std::io::Result<std::process::Output> {
+    let mut command = Command::new("git");
+    command.args(["diff", "--cached", "--quiet"]).current_dir(dir);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+
+    command.output()
 }
 
 /// "本地备份仓与远端历史无关"专用错误前缀：前端据此弹出修复对话框。
@@ -370,10 +402,7 @@ pub fn run_backup_now(store: &DocsStore) -> Result<(bool, bool, Option<String>)>
         anyhow::bail!("备份目录不是 git 仓库：请先在备份页保存远端地址（会自动初始化）");
     }
     run_git(&vault, &["add", "-A"])?;
-    let diff = Command::new("git")
-        .args(["diff", "--cached", "--quiet"])
-        .current_dir(&vault)
-        .output()?;
+    let diff = git_diff_quiet(&vault)?;
     let mut committed = false;
     let mut sha: Option<String> = None;
     if diff.status.code() != Some(0) {
@@ -450,10 +479,7 @@ pub fn ensure_git_repo(
             run_git(vault, &["init"])?;
         }
         run_git(vault, &["add", "-A"]).ok();
-        let staged = Command::new("git")
-            .args(["diff", "--cached", "--quiet"])
-            .current_dir(vault)
-            .output();
+        let staged = git_diff_quiet(vault);
         if staged.map(|o| o.status.code() != Some(0)).unwrap_or(false) {
             run_git(vault, &["commit", "-m", "backup: init"])?;
         }
@@ -530,10 +556,7 @@ pub fn fix_force_push(vault: &Path, settings: &BackupSettings) -> Result<()> {
         anyhow::bail!("备份目录还不是 git 仓库，请先保存远端地址");
     }
     run_git(vault, &["add", "-A"]).ok();
-    let staged = Command::new("git")
-        .args(["diff", "--cached", "--quiet"])
-        .current_dir(vault)
-        .output()?;
+    let staged = git_diff_quiet(vault)?;
     if staged.status.code() != Some(0) {
         run_git(
             vault,
@@ -638,10 +661,7 @@ fn batch_git_backup(
 ) -> Result<(bool, bool, Option<String>)> {
     run_git(vault, &["add", "-A"])?;
     // diff --cached --quiet：exit 0 = 无差异，exit 1 = 有差异
-    let diff = Command::new("git")
-        .args(["diff", "--cached", "--quiet"])
-        .current_dir(vault)
-        .output()?;
+    let diff = git_diff_quiet(vault)?;
     if diff.status.code() == Some(0) {
         return Ok((false, false, None));
     }

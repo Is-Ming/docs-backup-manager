@@ -13,12 +13,12 @@ use crate::core::docs_sync;
 static SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[tauri::command]
-pub fn docs_list_projects(store: State<'_, Arc<DocsStore>>) -> Result<Vec<ProjectRecord>, String> {
+pub async fn docs_list_projects(store: State<'_, Arc<DocsStore>>) -> Result<Vec<ProjectRecord>, String> {
     store.list_projects().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn docs_add_project(
+pub async fn docs_add_project(
     store: State<'_, Arc<DocsStore>>,
     name: String,
     repo_path: String,
@@ -67,7 +67,7 @@ pub fn docs_add_project(
 }
 
 #[tauri::command]
-pub fn docs_remove_project(store: State<'_, Arc<DocsStore>>, id: i64) -> Result<(), String> {
+pub async fn docs_remove_project(store: State<'_, Arc<DocsStore>>, id: i64) -> Result<(), String> {
     let name = store
         .list_projects()
         .ok()
@@ -82,7 +82,7 @@ pub fn docs_remove_project(store: State<'_, Arc<DocsStore>>, id: i64) -> Result<
 }
 
 #[tauri::command]
-pub fn docs_set_project_enabled(
+pub async fn docs_set_project_enabled(
     store: State<'_, Arc<DocsStore>>,
     id: i64,
     enabled: bool,
@@ -104,7 +104,7 @@ pub fn docs_set_project_enabled(
 }
 
 #[tauri::command]
-pub fn docs_get_state(
+pub async fn docs_get_state(
     store: State<'_, Arc<DocsStore>>,
     project_id: i64,
 ) -> Result<SyncStateRecord, String> {
@@ -113,7 +113,7 @@ pub fn docs_get_state(
 
 /// 更新项目同步清单（详情页编辑用）。
 #[tauri::command]
-pub fn docs_set_project_include(
+pub async fn docs_set_project_include(
     store: State<'_, Arc<DocsStore>>,
     id: i64,
     include_json: String,
@@ -125,7 +125,7 @@ pub fn docs_set_project_include(
 
 /// 仅同步单个项目（不动其他项目）。
 #[tauri::command]
-pub fn docs_sync_one(
+pub async fn docs_sync_one(
     store: State<'_, Arc<DocsStore>>,
     app: tauri::AppHandle,
     id: i64,
@@ -176,7 +176,7 @@ pub fn docs_sync_one(
 
 /// 立即同步一轮（手动触发）。单项目失败不影响其余项目。
 #[tauri::command]
-pub fn docs_sync_now(
+pub async fn docs_sync_now(
     store: State<'_, Arc<DocsStore>>,
     app: tauri::AppHandle,
 ) -> Result<docs_sync::BatchResult, String> {
@@ -189,12 +189,12 @@ pub fn docs_sync_now(
 }
 
 #[tauri::command]
-pub fn docs_get_settings(store: State<'_, Arc<DocsStore>>) -> Result<BackupSettings, String> {
+pub async fn docs_get_settings(store: State<'_, Arc<DocsStore>>) -> Result<BackupSettings, String> {
     store.get_backup_settings().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn docs_set_settings(
+pub async fn docs_set_settings(
     store: State<'_, Arc<DocsStore>>,
     vault_path: Option<String>,
     remote: Option<String>,
@@ -270,7 +270,7 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 }
 
 #[tauri::command]
-pub fn docs_get_backup_status(store: State<'_, Arc<DocsStore>>) -> Result<BackupStatus, String> {
+pub async fn docs_get_backup_status(store: State<'_, Arc<DocsStore>>) -> Result<BackupStatus, String> {
     let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
     let vault = std::path::PathBuf::from(&settings.vault_path);
     let is_repo = vault.join(".git").exists();
@@ -302,7 +302,7 @@ pub fn docs_get_backup_status(store: State<'_, Arc<DocsStore>>) -> Result<Backup
 
 /// 手动"立即备份"：整个备份仓 commit + push（与同步无关）。
 #[tauri::command]
-pub fn docs_backup_now(
+pub async fn docs_backup_now(
     store: State<'_, Arc<DocsStore>>,
     app: tauri::AppHandle,
 ) -> Result<docs_sync::BackupOutcome, String> {
@@ -327,7 +327,7 @@ pub fn docs_backup_now(
 /// Git 历史修复（设计稿"修复同步配置"对话框，二选一）：
 /// mode = "force_push"（保留本机内容，覆盖远端）| "restore_from_remote"（以远端为准，恢复本机）。
 #[tauri::command]
-pub fn docs_fix_git_history(
+pub async fn docs_fix_git_history(
     store: State<'_, Arc<DocsStore>>,
     app: tauri::AppHandle,
     mode: String,
@@ -376,7 +376,7 @@ pub struct VersionRecord {
 }
 
 #[tauri::command]
-pub fn docs_list_versions(store: State<'_, Arc<DocsStore>>) -> Result<Vec<VersionRecord>, String> {
+pub async fn docs_list_versions(store: State<'_, Arc<DocsStore>>) -> Result<Vec<VersionRecord>, String> {
     let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
     let vault = std::path::PathBuf::from(&settings.vault_path);
     if !vault.join(".git").exists() {
@@ -404,7 +404,7 @@ pub fn docs_list_versions(store: State<'_, Arc<DocsStore>>) -> Result<Vec<Versio
 
 /// 把某个备份版本导出到目标目录（副本恢复，不改动备份仓）。
 #[tauri::command]
-pub fn docs_restore_version(
+pub async fn docs_restore_version(
     store: State<'_, Arc<DocsStore>>,
     sha: String,
     target_dir: String,
@@ -435,7 +435,7 @@ pub struct BackupFileRow {
 }
 
 #[tauri::command]
-pub fn docs_list_backup_files(
+pub async fn docs_list_backup_files(
     store: State<'_, Arc<DocsStore>>,
     name: String,
 ) -> Result<Vec<BackupFileRow>, String> {
@@ -490,7 +490,7 @@ pub fn docs_list_backup_files(
 
 /// 项目详情"同步历史"块：该项目最近 N 次同步记录（有变更或失败才记）。
 #[tauri::command]
-pub fn docs_get_sync_history(
+pub async fn docs_get_sync_history(
     store: State<'_, Arc<DocsStore>>,
     project_id: i64,
 ) -> Result<Vec<crate::core::docs_store::SyncHistoryRow>, String> {
@@ -499,13 +499,13 @@ pub fn docs_get_sync_history(
 
 /// 首页近期动态。
 #[tauri::command]
-pub fn docs_recent_events(store: State<'_, Arc<DocsStore>>) -> Result<Vec<crate::core::docs_store::EventRecord>, String> {
+pub async fn docs_recent_events(store: State<'_, Arc<DocsStore>>) -> Result<Vec<crate::core::docs_store::EventRecord>, String> {
     store.recent_events(20).map_err(|e| e.to_string())
 }
 
 /// 项目详情"历史 → 恢复"子页签：该项目的恢复/关联记录。
 #[tauri::command]
-pub fn docs_restore_history(
+pub async fn docs_restore_history(
     store: State<'_, Arc<DocsStore>>,
     name: String,
 ) -> Result<Vec<crate::core::docs_store::EventRecord>, String> {
@@ -518,7 +518,7 @@ pub fn docs_restore_history(
 
 /// 注册向导预览：按传入的 include 清单列出映射与目标现存文件数（dry-run 语义）。
 #[tauri::command]
-pub fn docs_preview_project(
+pub async fn docs_preview_project(
     store: State<'_, Arc<DocsStore>>,
     name: String,
     repo_path: String,
@@ -579,7 +579,7 @@ pub struct RemoteProjectRow {
 
 /// 远端项目一览：合并注册表条目与 backup/ 下有内容的目录（含未关联项目）。
 #[tauri::command]
-pub fn docs_list_remote_projects(
+pub async fn docs_list_remote_projects(
     store: State<'_, Arc<DocsStore>>,
 ) -> Result<Vec<RemoteProjectRow>, String> {
     let settings = store.get_backup_settings().map_err(|e| e.to_string())?;
@@ -638,7 +638,7 @@ pub fn docs_list_remote_projects(
 /// 关联远端项目到本机：注册项目（继承注册表 include）+ 路径回写注册表 +
 /// 可选立即恢复（拉取远端 → 备份目录 → 恢复到项目目录）。
 #[tauri::command]
-pub fn docs_claim_project(
+pub async fn docs_claim_project(
     store: State<'_, Arc<DocsStore>>,
     app: tauri::AppHandle,
     name: String,
@@ -711,7 +711,7 @@ pub fn docs_claim_project(
 /// 恢复单个项目：先拉取远端（备份目录 ← 远端），再 备份目录 → 项目目录。
 /// dry_run = true 时只返回预览报告，不写任何文件。
 #[tauri::command]
-pub fn docs_restore_project(
+pub async fn docs_restore_project(
     store: State<'_, Arc<DocsStore>>,
     app: tauri::AppHandle,
     name: String,
