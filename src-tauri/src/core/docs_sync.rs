@@ -296,16 +296,16 @@ pub fn run_batch(store: &DocsStore) -> BatchResult {
             }
             Err(e) => {
                 result.failed += 1;
-                result.errors.push(format!("{}：{e}", project.name));
+                result.errors.push(humanize_error(&format!("{}：{e}", project.name)));
                 let _ = store.record_event(
                     "sync_failed",
-                    &format!("{} 同步失败：{e:#}", project.name),
+                    &humanize_error(&format!("{} 同步失败：{e:#}", project.name)),
                 );
                 let _ = store.upsert_state(&SyncStateRecord {
                     project_id: project.id,
                     last_sync: Some(now_string()),
                     push_status: Some("failed".into()),
-                    last_error: Some(format!("{e:#}")),
+                    last_error: Some(humanize_error(&format!("{e:#}"))),
                     ..Default::default()
                 });
             }
@@ -355,14 +355,14 @@ pub fn run_batch(store: &DocsStore) -> BatchResult {
                 }
             }
             Err(e) => {
-                result.errors.push(format!("git 备份失败：{e:#}"));
+                result.errors.push(humanize_error(&format!("git 备份失败：{e:#}")));
                 let _ = store.set_backup_state(&super::docs_store::BackupState {
                     last_backup: Some(now_string()),
                     push_status: Some("failed".into()),
                     last_commit: None,
                     last_error: Some(format!("{e:#}")),
                 });
-                let _ = store.record_event("backup_failed", &format!("备份失败：{e:#}"));
+                let _ = store.record_event("backup_failed", &humanize_error(&format!("备份失败：{e:#}")));
             }
         }
     }
@@ -601,6 +601,101 @@ pub fn fix_restore_from_remote(vault: &Path, settings: &BackupSettings) -> Resul
     Ok(())
 }
 
+/// 单文件条目同步：robocopy 只接受目录，文件条目直接按内容比较后复制。
+/// 返回（新增/变更、删除）。
+fn sync_single_file(src: &Path, dst: &Path) -> Result<(i64, i64)> {
+    let changed = match (std::fs::read(src), std::fs::read(dst)) {
+        (Ok(a), Ok(b)) => a != b,
+        (Ok(_), Err(_)) => true, // 落点不存在（或不可读）→ 视为新增
+        (Err(e), _) => {
+            return Err(anyhow!("读取源文件失败：{e}"))
+                .with_context(|| format!("同步文件 {}", src.display()))
+        }
+    };
+    if changed {
+        std::fs::copy(src, dst)
+            .with_context(|| format!("复制文件 {} → {}", src.display(), dst.display()))?;
+        Ok((1, 0))
+    } else {
+        Ok((0, 0))
+    }
+}
+
+/// 把底层错误翻译成用户可读、可自行处理的提示；无法识别时原样返回。
+pub fn humanize_error(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    let tip: Option<&str> = if low.contains("项目路径不存在") {
+        Some("项目目录不存在。若项目已移动、重命名或删除，请移除该卡片后重新导入。")
+    } else if low.contains("robocopy") && low.contains("exit 16") {
+        Some("复制失败：路径无效或没有访问权限。请检查目录是否被其他程序占用（编辑器、网盘同步等）。")
+    } else if low.contains("robocopy") {
+        Some("复制失败。请检查磁盘剩余空间与目录权限后重试。")
+    } else if low.contains("git 启动失败") || low.contains("program not found") {
+        Some("找不到 git 命令。请确认已安装 Git 并加入 PATH，然后重启应用。")
+    } else if low.contains("git_history_diverged") || low.contains("历史冲突") {
+        Some("本地备份与远端历史不一致。请到「备份」页按红色提示条选择修复方式。")
+    } else if low.contains("authentication") || low.contains("publickey") || low.contains("403") {
+        Some("远端认证失败：请检查 git 凭据或 SSH key 配置。")
+    } else if low.contains("could not resolve host")
+        || low.contains("failed to connect")
+        || low.contains("connection timed out")
+        || low.contains("network")
+    {
+        Some("无法连接远端：请检查网络连接与远端地址是否正确。")
+    } else if low.contains("拒绝访问") || low.contains("access is denied") {
+        Some("没有访问权限：请关闭正在占用该目录的程序后重试。")
+    } else {
+        None
+    };
+    match tip {
+        Some(t) => format!("{t}（详情：{raw}）"),
+        None => raw.to_string(),
+    }
+}
+
+/// 备份目录整体迁移：旧目录全部内容（含 .git）复制到新目录，旧目录保留不动。
+pub fn migrate_vault(old: &Path, new: &Path) -> Result<()> {
+    if !old.is_dir() {
+        anyhow::bail!("原备份目录不存在：{}", old.display());
+    }
+    std::fs::create_dir_all(new)
+        .with_context(|| format!("创建新备份目录失败：{}", new.display()))?;
+    if std::fs::read_dir(new)
+        .map(|mut d| d.next().is_some())
+        .unwrap_or(true)
+    {
+        anyhow::bail!(
+            "新备份目录已存在且非空：{}。请选择一个空目录（或不存在的路径）作为新备份目录",
+            new.display()
+        );
+    }
+    // /E 复制全部内容（含隐藏的 .git）；旧目录只作为源，不做任何改动
+    let mut command = Command::new("robocopy");
+    command
+        .arg(old)
+        .arg(new)
+        .args(["/E", "/COPY:DAT", "/DCOPY:DAT", "/R:1", "/W:1", "/NFL", "/NDL", "/NP"]);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+
+    let output = command
+        .output()
+        .map_err(|e| anyhow!("robocopy 启动失败：{e}"))?;
+    if !robocopy_ok(output.status.code()) {
+        let stdout = decode_output(&output.stdout);
+        anyhow::bail!(
+            "迁移失败（robocopy exit {}）：{}",
+            output.status.code().unwrap_or(-1),
+            stdout.lines().rev().take(10).collect::<Vec<_>>().join("\n")
+        );
+    }
+    Ok(())
+}
+
 fn sync_one_project(
     vault: &Path,
     project: &ProjectRecord,
@@ -629,15 +724,29 @@ fn sync_one_project(
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let (a, d) = match robocopy_mirror(&src, &dst) {
-            Ok(x) => x,
-            Err(e) => {
-                if let Some(s) = store {
-                    let msg = format!("{}：{e:#}", src.display());
-                    let _ = s.record_sync_history(project.id, 0, 0, false, Some(&msg));
+        let (a, d) = if src.is_file() {
+            match sync_single_file(&src, &dst) {
+                Ok(x) => x,
+                Err(e) => {
+                    if let Some(s) = store {
+                        let msg = humanize_error(&format!("{}：{:#}", src.display(), e));
+                        let _ = s.record_sync_history(project.id, 0, 0, false, Some(&msg));
+                    }
+                    return Err(e)
+                        .with_context(|| format!("同步 {} → {}", src.display(), dst.display()));
                 }
-                return Err(e)
-                    .with_context(|| format!("同步 {} → {}", src.display(), dst.display()));
+            }
+        } else {
+            match robocopy_mirror(&src, &dst) {
+                Ok(x) => x,
+                Err(e) => {
+                    if let Some(s) = store {
+                        let msg = humanize_error(&format!("{}：{:#}", src.display(), e));
+                        let _ = s.record_sync_history(project.id, 0, 0, false, Some(&msg));
+                    }
+                    return Err(e)
+                        .with_context(|| format!("同步 {} → {}", src.display(), dst.display()));
+                }
             }
         };
         added += a;

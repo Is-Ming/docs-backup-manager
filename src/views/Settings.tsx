@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { FolderOpen } from "lucide-react";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 
 interface BackupSettings {
@@ -21,6 +22,8 @@ export function Settings() {
   const [autoMode, setAutoMode] = useState(true);
   const [interval, setInterval] = useState(60);
   const [remote, setRemote] = useState<string | null>(null);
+  // 更换备份目录：旧目录存在时需要整体迁移，先确认再执行
+  const [pendingVault, setPendingVault] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -43,12 +46,25 @@ export function Settings() {
   const pickVault = async () => {
     const picked = await openDialog({ directory: true, multiple: false, title: "选择备份目录" });
     if (typeof picked !== "string" || !picked || picked === vaultPath) return;
+    setPendingVault(picked);
+  };
+
+  const applyVaultChange = async () => {
+    if (!pendingVault) return;
     try {
-      await invoke("docs_set_settings", { vaultPath: picked });
-      toast.success("备份目录已更新");
+      const r = await invoke<{
+        migrated: boolean;
+        backupWarning: string | null;
+      }>("docs_set_settings", { vaultPath: pendingVault });
+      if (r.migrated) {
+        toast.success("备份目录已迁移完成：内容（含 git 历史）已复制到新目录并执行了一次备份，原目录保留未动");
+        if (r.backupWarning) toast.warning(`迁移后备份未完成：${r.backupWarning}`);
+      } else {
+        toast.success("备份目录已更新");
+      }
       load();
     } catch (e) {
-      toast.error(`保存失败：${e}`);
+      toast.error(`备份目录迁移失败：${e}`);
     }
   };
 
@@ -174,6 +190,18 @@ export function Settings() {
             </div>
           </div>
         </div>
+
+        {/* 更换备份目录确认：整体迁移 */}
+        <ConfirmDialog
+          open={pendingVault !== null}
+          title="迁移备份目录"
+          tone="warning"
+          confirmLabel="迁移并备份"
+          message={`将把当前备份目录的全部内容（含 git 历史与项目快照）完整复制到新目录，并立即执行一次 git 备份。原目录保留不动，可随时改回。`}
+          details={pendingVault ? [vaultPath, "↓", pendingVault] : []}
+          onClose={() => setPendingVault(null)}
+          onConfirm={applyVaultChange}
+        />
       </div>
     </div>
   );

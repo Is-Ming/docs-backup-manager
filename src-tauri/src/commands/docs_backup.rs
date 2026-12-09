@@ -57,7 +57,7 @@ pub async fn docs_add_project(
                     project_id: id,
                     last_sync: Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
                     push_status: Some("failed".into()),
-                    last_error: Some(format!("{e:#}")),
+                    last_error: Some(docs_sync::humanize_error(&format!("{e:#}"))),
                     ..Default::default()
                 });
             }
@@ -160,7 +160,7 @@ pub async fn docs_sync_one(
             Ok((added, deleted))
         }
         Err(e) => {
-            let msg = format!("{e:#}");
+            let msg = docs_sync::humanize_error(&format!("{e:#}"));
             let _ = store.upsert_state(&SyncStateRecord {
                 project_id: id,
                 last_sync: Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
@@ -226,6 +226,23 @@ pub async fn docs_set_settings(
             }
         }
     }
+    // 变更备份目录：把旧目录全部内容（含 .git）复制到新目录，迁移后跑一次 git 备份；
+    // 旧目录保留不动，便于随时回退。复制失败则不动任何设置。
+    let mut migrated = false;
+    let mut backup_warning: Option<String> = None;
+    if let Some(new_path) = vault_path.as_deref() {
+        let new_path = new_path.trim();
+        let current = store.get_backup_settings().map_err(|e| e.to_string())?;
+        let old_path = current.vault_path.trim().to_string();
+        if !new_path.is_empty() && !old_path.is_empty() && new_path != old_path {
+            let old = std::path::Path::new(&old_path);
+            if old.is_dir() {
+                docs_sync::migrate_vault(old, std::path::Path::new(new_path))
+                    .map_err(|e| docs_sync::humanize_error(&format!("{e:#}")))?;
+                migrated = true;
+            }
+        }
+    }
     store
         .set_backup_settings(
             vault_path.as_deref(),
@@ -236,7 +253,21 @@ pub async fn docs_set_settings(
             interval_minutes,
         )
         .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "historyConflict": history_conflict }))
+    if migrated {
+        // 已切换到新目录：立即跑一次 git 备份（提交历史里留下迁移节点）
+        if let Err(e) = docs_sync::run_backup_now(&store) {
+            backup_warning = Some(docs_sync::humanize_error(&e.to_string()));
+        }
+        let _ = store.record_event(
+            "vault_migrated",
+            &format!("备份目录已迁移（原目录保留）：{}", vault_path.as_deref().unwrap_or("")),
+        );
+    }
+    Ok(serde_json::json!({
+        "historyConflict": history_conflict,
+        "migrated": migrated,
+        "backupWarning": backup_warning,
+    }))
 }
 
 /// 备份页状态：备份仓 git 信息 + 最近备份结果 + 体积/版本数 + 远端健康状态。
@@ -300,6 +331,60 @@ pub async fn docs_get_backup_status(store: State<'_, Arc<DocsStore>>) -> Result<
     })
 }
 
+/// 同步清单"从目录选择"：枚举项目根目录下的条目（目录在前、文件在后）。
+#[derive(serde::Serialize)]
+pub struct ProjectEntry {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+#[tauri::command]
+pub async fn docs_list_project_entries(
+    store: State<'_, Arc<DocsStore>>,
+    project_id: Option<i64>,
+    repo_path: Option<String>,
+) -> Result<Vec<ProjectEntry>, String> {
+    let path = match (repo_path, project_id) {
+        (Some(p), _) if !p.trim().is_empty() => std::path::PathBuf::from(p.trim()),
+        (_, Some(id)) => {
+            let projects = store.list_projects().map_err(|e| e.to_string())?;
+            projects
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| std::path::PathBuf::from(&p.repo_path))
+                .ok_or_else(|| "项目不存在".to_string())?
+        }
+        _ => return Err("缺少项目路径".to_string()),
+    };
+    if !path.is_dir() {
+        return Err(format!(
+            "项目目录不存在：{}。请先选择有效的项目目录",
+            path.display()
+        ));
+    }
+    let mut dirs: Vec<ProjectEntry> = Vec::new();
+    let mut files: Vec<ProjectEntry> = Vec::new();
+    let rd = std::fs::read_dir(&path).map_err(|e| format!("无法读取目录 {}：{e}", path.display()))?;
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if name == ".git" {
+                continue; // 纯版本库内部目录，没有同步价值
+            }
+            dirs.push(ProjectEntry { name: format!("{name}/"), is_dir: true });
+        } else {
+            files.push(ProjectEntry { name, is_dir: false });
+        }
+    }
+    dirs.sort_by(|a, b| a.name.cmp(&b.name));
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    dirs.extend(files);
+    Ok(dirs)
+}
+
 /// 手动"立即备份"：整个备份仓 commit + push（与同步无关）。
 #[tauri::command]
 pub async fn docs_backup_now(
@@ -308,7 +393,8 @@ pub async fn docs_backup_now(
 ) -> Result<docs_sync::BackupOutcome, String> {
     use tauri::Emitter;
     let _guard = SYNC_LOCK.try_lock().map_err(|_| "已有同步/备份任务在运行".to_string())?;
-    let (committed, pushed, sha) = docs_sync::run_backup_now(&store).map_err(|e| e.to_string())?;
+    let (committed, pushed, sha) =
+        docs_sync::run_backup_now(&store).map_err(|e| docs_sync::humanize_error(&e.to_string()))?;
     // push 失败且本地与远端历史无关 → 返回专用错误，前端弹修复对话框
     if !pushed {
         let settings = store.get_backup_settings().map_err(|e| e.to_string())?;

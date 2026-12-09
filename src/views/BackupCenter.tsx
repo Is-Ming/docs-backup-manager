@@ -6,6 +6,8 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import {
   Archive,
+  FileText,
+  Folder,
   FolderOpen,
   MoreHorizontal,
   Plus,
@@ -66,6 +68,12 @@ interface PreviewRow {
   dst: string;
   srcExists: boolean;
   dstExistingFiles: number;
+}
+
+/// 项目目录内容条目（同步清单"从目录选择"用）
+interface ProjectEntry {
+  name: string;
+  is_dir: boolean;
 }
 
 /// 远端（注册表 + backup/）里的项目条目：含未关联项目
@@ -155,6 +163,14 @@ export function BackupCenter() {
   const [includeEntries, setIncludeEntries] = useState<string[]>(["docs/"]);
   const [customEntry, setCustomEntry] = useState("");
 
+  // 同步清单"从目录选择"：弹出项目目录内容清单勾选
+  const [entryBrowser, setEntryBrowser] = useState<
+    null | { target: "form" | "detail"; repoPath: string }
+  >(null);
+  const [browserEntries, setBrowserEntries] = useState<ProjectEntry[] | null>(null);
+  const [browserPicked, setBrowserPicked] = useState<string[]>([]);
+  const [browserLoading, setBrowserLoading] = useState(false);
+
   const toggleEntry = (entry: string) => {
     setIncludeEntries((prev) =>
       prev.includes(entry) ? prev.filter((e) => e !== entry) : [...prev, entry]
@@ -171,6 +187,51 @@ export function BackupCenter() {
     }
     setIncludeEntries((prev) => [...prev, entry]);
     setCustomEntry("");
+  };
+
+  const openEntryBrowser = async (target: "form" | "detail") => {
+    const repoPath =
+      target === "form" ? formPath.trim() : (showDetail?.repo_path ?? "").trim();
+    if (!repoPath) {
+      toast.error(target === "form" ? "请先选择项目路径" : "该项目未配置路径");
+      return;
+    }
+    setEntryBrowser({ target, repoPath });
+    setBrowserEntries(null);
+    setBrowserPicked([]);
+    setBrowserLoading(true);
+    try {
+      setBrowserEntries(
+        await invoke<ProjectEntry[]>("docs_list_project_entries", { repoPath })
+      );
+    } catch (e) {
+      toast.error(`读取目录失败：${e}`);
+      setEntryBrowser(null);
+    } finally {
+      setBrowserLoading(false);
+    }
+  };
+
+  const toggleBrowserPicked = (name: string) => {
+    setBrowserPicked((prev) =>
+      prev.includes(name) ? prev.filter((e) => e !== name) : [...prev, name]
+    );
+  };
+
+  const confirmEntryBrowser = () => {
+    if (!entryBrowser) return;
+    const current =
+      entryBrowser.target === "form" ? includeEntries : detailEntries;
+    const toAdd = browserPicked.filter((e) => !current.includes(e));
+    if (toAdd.length > 0) {
+      const adder =
+        entryBrowser.target === "form" ? setIncludeEntries : setDetailEntries;
+      adder((prev) => [...prev, ...toAdd]);
+    }
+    toast.success(
+      toAdd.length > 0 ? `已添加 ${toAdd.length} 个条目` : "未新增条目"
+    );
+    setEntryBrowser(null);
   };
 
   const refresh = useCallback(async () => {
@@ -877,6 +938,13 @@ export function BackupCenter() {
                   >
                     <Plus size={12} /> 添加
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => openEntryBrowser("form")}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:bg-[var(--color-surface-hover)]"
+                  >
+                    <FolderOpen size={12} /> 浏览目录
+                  </button>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {includeEntries.map((entry) => (
@@ -918,6 +986,69 @@ export function BackupCenter() {
                 className="rounded-lg px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
               >
                 取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 同步清单"从目录选择"对话框 */}
+      {entryBrowser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <div className="flex max-h-[70vh] w-[440px] flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
+            <h2 className="text-base font-semibold">从项目目录选择同步条目</h2>
+            <p className="mt-1 truncate font-mono text-xs text-[var(--color-text-muted)]" title={entryBrowser.repoPath}>
+              {entryBrowser.repoPath}
+            </p>
+            <div className="mt-3 min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--color-border)]">
+              {browserLoading && (
+                <p className="p-3 text-xs text-[var(--color-text-secondary)]">读取目录中…</p>
+              )}
+              {!browserLoading && browserEntries?.length === 0 && (
+                <p className="p-3 text-xs text-[var(--color-text-secondary)]">目录为空</p>
+              )}
+              {browserEntries?.map((en) => {
+                const current =
+                  entryBrowser.target === "form" ? includeEntries : detailEntries;
+                const inList = current.includes(en.name);
+                return (
+                  <label
+                    key={en.name}
+                    className="flex cursor-pointer items-center gap-2 px-3 py-1.5 font-mono text-xs hover:bg-[var(--color-surface-hover)]"
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={inList}
+                      checked={inList || browserPicked.includes(en.name)}
+                      onChange={() => toggleBrowserPicked(en.name)}
+                    />
+                    {en.is_dir ? (
+                      <Folder size={13} className="shrink-0 text-[var(--color-accent)]" />
+                    ) : (
+                      <FileText size={13} className="shrink-0 text-[var(--color-text-secondary)]" />
+                    )}
+                    <span className="truncate">{en.name}</span>
+                    {inList && (
+                      <span className="ml-auto shrink-0 text-[10px] text-[var(--color-text-muted)]">
+                        已在清单
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setEntryBrowser(null)}
+                className="rounded-lg px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)]"
+              >
+                取消
+              </button>
+              <button
+                onClick={confirmEntryBrowser}
+                className="rounded-lg bg-[var(--color-accent-dark)] px-4 py-2 text-sm text-white hover:bg-[var(--color-accent)]"
+              >
+                添加所选条目{browserPicked.length > 0 ? `（${browserPicked.length}）` : ""}
               </button>
             </div>
           </div>
@@ -1233,6 +1364,13 @@ export function BackupCenter() {
                   className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:bg-[var(--color-surface-hover)]"
                 >
                   <Plus size={12} /> 添加
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEntryBrowser("detail")}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:bg-[var(--color-surface-hover)]"
+                >
+                  <FolderOpen size={12} /> 浏览目录
                 </button>
               </div>
               <div className="mt-2 flex flex-wrap gap-1.5">

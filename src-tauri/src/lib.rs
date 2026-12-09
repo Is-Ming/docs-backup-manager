@@ -350,6 +350,7 @@ pub fn run() {
             commands::docs_backup::docs_get_settings,
             commands::docs_backup::docs_set_settings,
             commands::docs_backup::docs_preview_project,
+            commands::docs_backup::docs_list_project_entries,
             commands::docs_backup::docs_get_backup_status,
             commands::docs_backup::docs_backup_now,
             commands::docs_backup::docs_fix_git_history,
