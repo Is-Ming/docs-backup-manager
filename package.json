@@ -9,6 +9,7 @@
     "test": "vitest run",
     "build": "tsc -b && vite build",
     "lint": "eslint . && node scripts/check-ui-spec.mjs && node scripts/check-i18n.mjs",
+    "bump": "node scripts/bump.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
