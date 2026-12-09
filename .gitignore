@@ -61,3 +61,6 @@ reference
 docs
 
 design/
+
+# 更新签名私钥（公钥已内嵌 tauri.conf.json，私钥绝不入库）
+src-tauri/keys/

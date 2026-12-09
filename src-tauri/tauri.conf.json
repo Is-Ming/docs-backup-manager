@@ -30,13 +30,15 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBRUYwMTBDOEQ3MDdEODAKUldTQWZYQ05EQUh2Mm0wNDZtNm5VYWJpbjRaZVJQRUhrQ2tkOXc3MHBWZ2VaREo0OVd3WEU3d0oK",
-      "endpoints": []
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg4QzQxNkRBMUQ5M0E4M0IKUldRN3FKTWQyaGJFaUE1VnBTNWdpQytvMTNLNkFhNVRsK3JRVmFYMjVtRW9hcitHTDVXWVBzcEsK",
+      "endpoints": [
+        "https://github.com/Is-Ming/docs-backup-manager/releases/latest/download/latest.json"
+      ]
     }
   },
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": false,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "resources": ["WebView2Loader.dll"],
     "icon": [

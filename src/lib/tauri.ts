@@ -9,6 +9,9 @@ export const setSettings = (key: string, value: string) =>
 
 export const appExit = () => invoke<void>("app_exit");
 
+/** 更新安装完成后以新版本重启应用（restart() 不返回）。 */
+export const appRestart = () => invoke<void>("app_restart");
+
 export const hideToTray = () => invoke<void>("hide_to_tray");
 
 /** 诊断用：把前端启动事件与耗时写进日志。 */

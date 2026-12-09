@@ -260,6 +260,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             restore_main_window(app);
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
@@ -370,6 +372,7 @@ pub fn run() {
             commands::settings::app_exit,
             commands::settings::hide_to_tray,
             commands::settings::export_logs_zip,
+            commands::settings::app_restart,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

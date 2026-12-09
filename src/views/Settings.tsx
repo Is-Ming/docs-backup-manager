@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { FolderOpen } from "lucide-react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ToggleSwitch } from "../components/ToggleSwitch";
+import { UpdatePanel } from "../components/UpdatePanel";
 
 interface BackupSettings {
   vault_path: string;
@@ -172,10 +173,7 @@ export function Settings() {
         <div>
           <h2 className="app-section-title mb-2.5">关于</h2>
           <div className="app-panel overflow-hidden">
-            <div className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]">
-              <span className="text-[var(--color-text-secondary)]">版本</span>
-              <span className="font-mono text-[12px] text-[var(--color-text-muted)]">0.1.0</span>
-            </div>
+            <UpdatePanel />
             <div className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]">
               <span className="text-[var(--color-text-secondary)]">仓库</span>
               <span className="font-mono text-[12px] text-[var(--color-text-muted)]">

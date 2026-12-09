@@ -89,6 +89,13 @@ pub async fn app_exit(app: tauri::AppHandle) {
     }
 }
 
+/// 更新安装完成后由「立即重启」调用：以新版本重启应用。
+/// restart() 直接替换进程（不返回），重启失败会 panic 由 panic_hook 记录。
+#[tauri::command]
+pub async fn app_restart(app: tauri::AppHandle) {
+    app.restart();
+}
+
 #[derive(serde::Serialize)]
 pub struct LogExportResult {
     pub zip_path: String,

@@ -1,5 +1,7 @@
+import { useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { cn } from "../utils";
+import { useApp } from "../context/AppContext";
 
 /**
  * 侧边栏：首页 / 备份中心 / 备份 / 设置。
@@ -37,6 +39,14 @@ const NAV_ITEMS = [
 
 export function Sidebar() {
   const location = useLocation();
+  const { updateAvailable, clearUpdateBadge } = useApp();
+
+  // 有待更新版本时点亮「设置」徽标；进入设置页即清除（spec：徽标不粘滞）。
+  useEffect(() => {
+    if (location.pathname.startsWith("/settings") && updateAvailable) {
+      clearUpdateBadge();
+    }
+  }, [location.pathname, updateAvailable, clearUpdateBadge]);
 
   return (
     <aside className="flex w-[240px] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]">
@@ -64,6 +74,12 @@ export function Sidebar() {
             >
               {ic}
               {label}
+              {to === "/settings" && updateAvailable ? (
+                <span
+                  className="ml-auto h-2 w-2 rounded-full bg-[var(--color-accent)]"
+                  title={`新版本 v${updateAvailable} 可用`}
+                />
+              ) : null}
             </Link>
           );
         })}
