@@ -1,6 +1,6 @@
 [package]
 name = "docs-backup-manager"
-version = "0.1.0"
+version = "0.1.1"
 description = "docs-backup-manager - AI 开发文档统一备份工具"
 authors = ["ming"]
 license = "MIT"
