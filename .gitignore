@@ -32,12 +32,32 @@ dist-ssr
 *.sw?
 
 .claude
-docs
-reference
+.claude/*
 CLAUDE.md
 AGENTS.md
+GEMINI.md
+QODER.md
+.agents
+.codebuddy
+.workbuddy
+.cursor
+.cursorrules
+.windsurf
+.copilot
+.github/copilot-instructions.md
+.codex
+.aider*
+.clinerules
+.roo
+.trae
+.gemini
+.qoder
+.kilocode
+.mcp.json
 .loop-log
+openspec
+reference
 
+docs
 
-# 示例/设计稿等本地演示文件，禁止提交到远程
 design/
