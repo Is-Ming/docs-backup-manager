@@ -140,11 +140,6 @@ export function BackupCenter() {
   const [detailSyncHistory, setDetailSyncHistory] = useState<
     { ts: string; added: number; deleted: number; ok: boolean; error: string | null }[] | null
   >(null);
-  const [bk, setBk] = useState<{
-    remote: string | null;
-    last_backup: string | null;
-    push_status: string | null;
-  } | null>(null);
 
   // 恢复与关联（跨设备）
   const [remoteProjects, setRemoteProjects] = useState<RemoteProjectRow[]>([]);
@@ -243,13 +238,6 @@ export function BackupCenter() {
         map[p.id] = await invoke<SyncStateRecord>("docs_get_state", { projectId: p.id });
       }
       setStates(map);
-      setBk(
-        await invoke("docs_get_backup_status") as {
-          remote: string | null;
-          last_backup: string | null;
-          push_status: string | null;
-        }
-      );
       setRemoteProjects(
         await invoke<RemoteProjectRow[]>("docs_list_remote_projects")
       );
@@ -378,7 +366,7 @@ export function BackupCenter() {
     }
   };
 
-  // 恢复（备份目录 → 项目目录）：先拉取远端并生成预览，确认后执行
+  // 恢复（同步目录 → 项目目录）：先拉取远端并生成预览，确认后执行
   const openRestore = async (p: ProjectRecord) => {
     setRestoring(true);
     try {
@@ -588,7 +576,7 @@ export function BackupCenter() {
     if (!showRemove) return;
     try {
       await invoke("docs_remove_project", { id: showRemove.id });
-      toast.success(`已移除 ${showRemove.name}（备份仓历史快照保留）`);
+      toast.success(`已移除 ${showRemove.name}（同步目录中的历史快照保留）`);
       setShowRemove(null);
       refresh();
     } catch (e) {
@@ -613,10 +601,9 @@ export function BackupCenter() {
       {/* 页头 */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold text-[var(--color-text-primary)]">备份中心</h1>
+          <h1 className="text-xl font-semibold text-[var(--color-text-primary)]">同步</h1>
           <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
-            备份目标：{settings.vault_path || "未配置"}
-            {bk?.remote ? ` · 远端已配置` : " · 未配置远端（本地文件夹）"}
+            同步目录：{settings.vault_path || "未配置"}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -643,23 +630,11 @@ export function BackupCenter() {
         </div>
       </div>
 
-      {/* 状态条：同步（每项目）与备份（整个备份仓 → 远端）分开展示 */}
+      {/* 状态条：只含同步概念；备份信息（上次备份/推送）只在"备份"页展示 */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2 text-sm text-[var(--color-text-secondary)]">
         <span className="flex items-center gap-2">
           <Clock size={14} />
           自动同步：{settings.auto_mode ? "开启" : "关闭"} · 间隔 {settings.interval_minutes} 分钟
-        </span>
-        <span className="text-xs text-[var(--color-text-muted)]">
-          📦 备份：
-          {bk?.remote
-            ? `上次备份 ${bk.last_backup ?? "—"} · ${
-                bk.push_status === "pushed"
-                  ? "已推送"
-                  : bk.push_status === "failed"
-                    ? "推送失败"
-                    : "仅本地 commit"
-              }`
-            : "未配置远端，无此步骤（到\"备份\"页配置）"}
         </span>
       </div>
 
@@ -896,7 +871,7 @@ export function BackupCenter() {
                 </div>
               </label>
               <label className="block text-sm">
-                <span className="text-[var(--color-text-secondary)]">项目名（备份落点子目录名，留空自动取文件夹名）</span>
+                <span className="text-[var(--color-text-secondary)]">项目名（同步落点子目录名，留空自动取文件夹名）</span>
                 <input
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
@@ -1090,14 +1065,14 @@ export function BackupCenter() {
         </div>
       )}
 
-      {/* 恢复确认对话框（备份目录 → 项目目录，dry-run 预览） */}
+      {/* 恢复确认对话框（同步目录 → 项目目录，dry-run 预览） */}
       {restoreTarget && restorePreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div className="w-[640px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
             <h2 className="text-lg font-semibold">恢复「{restoreTarget.name}」</h2>
             <p className="mt-2 text-[13px] text-[var(--color-text-secondary)]">
-              把备份目录中该项目的最新内容写回本机项目目录。方向：
-              <span className="font-mono">备份目录 → 项目目录</span>，<b>以远端为准</b>。
+              把同步目录中该项目的最新内容写回本机项目目录。方向：
+              <span className="font-mono">同步目录 → 项目目录</span>，<b>以远端为准</b>。
             </p>
             <div className="mt-3 grid grid-cols-[72px_1fr] gap-x-3 gap-y-1 text-xs">
               <span className="text-[var(--color-text-muted)]">项目路径</span>
@@ -1405,13 +1380,13 @@ export function BackupCenter() {
 
             <div className="mt-4">
               <div className="text-sm text-[var(--color-text-secondary)]">
-                备份文件（backup/{showDetail.name}/）
+                同步文件（backup/{showDetail.name}/）
               </div>
               {detailFiles === null ? (
                 <p className="py-6 text-center text-[13px] text-[var(--color-text-muted)]">加载中…</p>
               ) : detailFiles.length === 0 ? (
                 <div className="mt-1.5 rounded-md border border-dashed border-[var(--color-border-subtle)] py-6 text-center text-[13px] text-[var(--color-text-muted)]">
-                  还没有同步内容。回备份中心点一次"立即同步"后这里会列出文件。
+                  还没有同步内容。回"同步"页点一次"立即同步"后这里会列出文件。
                 </div>
               ) : (
                 <div className="mt-1.5 space-y-1">
@@ -1576,7 +1551,7 @@ export function BackupCenter() {
       <ConfirmDialog
         open={!!showRemove}
         title={`移除项目 ${showRemove?.name ?? ""}`}
-        message="仅移除注册信息，中央备份仓中的历史快照会保留。"
+        message="仅移除注册信息，同步目录中的历史快照会保留。"
         confirmLabel="移除"
         onClose={() => setShowRemove(null)}
         onConfirm={async () => {

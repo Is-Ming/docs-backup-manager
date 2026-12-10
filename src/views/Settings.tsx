@@ -23,7 +23,7 @@ export function Settings() {
   const [autoMode, setAutoMode] = useState(true);
   const [interval, setInterval] = useState(60);
   const [remote, setRemote] = useState<string | null>(null);
-  // 更换备份目录：旧目录存在时需要整体迁移，先确认再执行
+  // 更换同步目录：旧目录存在时需要整体迁移，先确认再执行
   const [pendingVault, setPendingVault] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -45,7 +45,7 @@ export function Settings() {
   }, [load]);
 
   const pickVault = async () => {
-    const picked = await openDialog({ directory: true, multiple: false, title: "选择备份目录" });
+    const picked = await openDialog({ directory: true, multiple: false, title: "选择同步目录" });
     if (typeof picked !== "string" || !picked || picked === vaultPath) return;
     setPendingVault(picked);
   };
@@ -58,14 +58,14 @@ export function Settings() {
         backupWarning: string | null;
       }>("docs_set_settings", { vaultPath: pendingVault });
       if (r.migrated) {
-        toast.success("备份目录已迁移完成：内容（含 git 历史）已复制到新目录并执行了一次备份，原目录保留未动");
+        toast.success("同步目录已迁移完成：内容（含 git 历史）已复制到新目录并执行了一次备份，原目录保留未动");
         if (r.backupWarning) toast.warning(`迁移后备份未完成：${r.backupWarning}`);
       } else {
-        toast.success("备份目录已更新");
+        toast.success("同步目录已更新");
       }
       load();
     } catch (e) {
-      toast.error(`备份目录迁移失败：${e}`);
+      toast.error(`同步目录迁移失败：${e}`);
     }
   };
 
@@ -82,16 +82,16 @@ export function Settings() {
     <div className="app-page app-page-narrow">
       <div className="app-page-header">
         <h1 className="app-page-title">设置</h1>
-        <p className="app-page-subtitle">备份目标、同步策略与数据管理</p>
+        <p className="app-page-subtitle">同步目录、同步策略与数据管理</p>
       </div>
 
       <div className="flex flex-col gap-6">
         <div>
-          <h2 className="app-section-title mb-2.5">备份目标</h2>
+          <h2 className="app-section-title mb-2.5">同步目录</h2>
           <div className="app-panel overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-4 py-3">
               <span className="text-[13px] text-[var(--color-text-secondary)]">
-                备份目录
+                同步目录
                 <small className="mt-0.5 block text-[12px] leading-[17px] text-[var(--color-text-muted)]">
                   支持普通本地文件夹（只同步）或 git 仓库（每轮同步后自动备份）
                 </small>
@@ -140,7 +140,7 @@ export function Settings() {
               <span className="text-[13px] text-[var(--color-text-secondary)]">
                 自动同步
                 <small className="mt-0.5 block text-[12px] leading-[17px] text-[var(--color-text-muted)]">
-                  按间隔自动同步所有启用的项目（同步 = 项目目录 → 备份目录）
+                  按间隔自动同步所有启用的项目（同步 = 项目目录 → 同步目录）
                 </small>
               </span>
               <ToggleSwitch
@@ -189,13 +189,13 @@ export function Settings() {
           </div>
         </div>
 
-        {/* 更换备份目录确认：整体迁移 */}
+        {/* 更换同步目录确认：整体迁移 */}
         <ConfirmDialog
           open={pendingVault !== null}
-          title="迁移备份目录"
+          title="迁移同步目录"
           tone="warning"
           confirmLabel="迁移并备份"
-          message={`将把当前备份目录的全部内容（含 git 历史与项目快照）完整复制到新目录，并立即执行一次 git 备份。原目录保留不动，可随时改回。`}
+          message={`将把当前同步目录的全部内容（含 git 历史与项目快照）完整复制到新目录，并立即执行一次 git 备份。原目录保留不动，可随时改回。`}
           details={pendingVault ? [vaultPath, "↓", pendingVault] : []}
           onClose={() => setPendingVault(null)}
           onConfirm={applyVaultChange}

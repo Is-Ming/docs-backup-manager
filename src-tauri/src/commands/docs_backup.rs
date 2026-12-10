@@ -260,7 +260,7 @@ pub async fn docs_set_settings(
         }
         let _ = store.record_event(
             "vault_migrated",
-            &format!("备份目录已迁移（原目录保留）：{}", vault_path.as_deref().unwrap_or("")),
+            &format!("同步目录已迁移（原目录保留）：{}", vault_path.as_deref().unwrap_or("")),
         );
     }
     Ok(serde_json::json!({

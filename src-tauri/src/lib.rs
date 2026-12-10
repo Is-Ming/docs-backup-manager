@@ -87,7 +87,7 @@ fn load_custom_tray_icon() -> Option<tauri::image::Image<'static>> {
     ))
 }
 
-/// 托盘菜单：应用名 / 打开主窗口 / 打开备份目录 / 退出。
+/// 托盘菜单：应用名 / 打开主窗口 / 打开同步目录 / 退出。
 fn build_tray_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     vault_path: &str,
@@ -111,9 +111,9 @@ fn build_tray_menu<R: tauri::Runtime>(
     menu.append(&show_item)?;
 
     let vault_label = if vault_path.is_empty() {
-        "打开备份目录".to_string()
+        "打开同步目录".to_string()
     } else {
-        format!("打开备份目录（{vault_path}）")
+        format!("打开同步目录（{vault_path}）")
     };
     let vault_item = MenuItem::with_id(app, TRAY_OPEN_VAULT_ID, vault_label, true, None::<&str>)?;
     menu.append(&vault_item)?;
@@ -126,7 +126,7 @@ fn build_tray_menu<R: tauri::Runtime>(
     Ok(menu)
 }
 
-/// 从托盘打开备份目录（读取当前设置里的 vault_path）。
+/// 从托盘打开同步目录（读取当前设置里的 vault_path）。
 fn open_vault_from_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let store = match app.try_state::<Arc<core::docs_store::DocsStore>>() {
         Some(s) => s.inner().clone(),

@@ -95,7 +95,7 @@ export function HomeView() {
         <p className="app-page-subtitle">
           {projects.length} 个项目 · {enabled} 启用
           {lastSync ? ` · 上次同步 ${lastSync}` : ""}
-          {settings ? ` · 备份目标 ${settings.vault_path}` : ""}
+          {settings ? ` · 同步目录 ${settings.vault_path}` : ""}
         </p>
       </div>
 
@@ -137,7 +137,7 @@ export function HomeView() {
               {backupLabel}
             </h3>
             <p className="mt-1 text-[12px] text-[var(--color-text-muted)]">
-              {settings?.remote ?? "备份 = 备份目录 → 远端 git"}
+              {settings?.remote ?? "备份 = 同步目录 → 远端 git"}
             </p>
           </div>
           <div className="rounded-md border border-[var(--color-border-subtle)] bg-amber-500/[0.08] p-2 text-amber-500">

@@ -4,8 +4,9 @@ import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
 
 /**
- * 侧边栏：首页 / 备份中心 / 备份 / 设置。
+ * 侧边栏：首页 / 同步 / 备份 / 设置。
  * 图标为线性 SVG（档案盒/云/齿轮），刻意避开"上传箭头"形态。
+ * 「同步」（项目目录 → 同步目录）与「备份」（同步目录 → 远端 git）严格分列。
  */
 const icon = (paths: string) => (
   <svg
@@ -32,7 +33,7 @@ const GEAR =
 
 const NAV_ITEMS = [
   { to: "/", label: "首页", icon: icon(HOME) },
-  { to: "/center", label: "备份中心", icon: icon(ARCHIVE) },
+  { to: "/center", label: "同步", icon: icon(ARCHIVE) },
   { to: "/backup", label: "备份", icon: icon(CLOUD) },
   { to: "/settings", label: "设置", icon: icon(GEAR) },
 ];

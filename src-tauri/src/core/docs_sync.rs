@@ -255,7 +255,7 @@ pub fn run_batch(store: &DocsStore) -> BatchResult {
     };
     let vault = PathBuf::from(&settings.vault_path);
     if let Err(e) = std::fs::create_dir_all(vault.join("backup")) {
-        result.errors.push(format!("创建备份目录失败：{e}"));
+        result.errors.push(format!("创建同步目录失败：{e}"));
         return result;
     }
 
@@ -399,7 +399,7 @@ pub fn run_backup_now(store: &DocsStore) -> Result<(bool, bool, Option<String>)>
     let settings = store.get_backup_settings()?;
     let vault = PathBuf::from(&settings.vault_path);
     if !vault.join(".git").exists() {
-        anyhow::bail!("备份目录不是 git 仓库：请先在备份页保存远端地址（会自动初始化）");
+        anyhow::bail!("同步目录不是 git 仓库：请先在备份页保存远端地址（会自动初始化）");
     }
     run_git(&vault, &["add", "-A"])?;
     let diff = git_diff_quiet(&vault)?;
@@ -531,9 +531,9 @@ pub fn ensure_git_repo(
 /// 之后的同步轮次也不受影响），用于找回被删除/误改的文档。
 pub fn restore_version(vault: &Path, sha: &str, target: &Path) -> Result<()> {
     if !vault.join(".git").exists() {
-        anyhow::bail!("备份目录不是 git 仓库");
+        anyhow::bail!("同步目录不是 git 仓库");
     }
-    let repo = git2::Repository::open(vault).map_err(|e| anyhow!("打开备份仓失败：{e}"))?;
+    let repo = git2::Repository::open(vault).map_err(|e| anyhow!("打开同步目录仓库失败：{e}"))?;
     let obj = repo
         .revparse_single(sha)
         .map_err(|e| anyhow!("找不到版本 {sha}：{e}"))?;
@@ -553,7 +553,7 @@ pub fn restore_version(vault: &Path, sha: &str, target: &Path) -> Result<()> {
 pub fn fix_force_push(vault: &Path, settings: &BackupSettings) -> Result<()> {
     std::fs::create_dir_all(vault)?;
     if !vault.join(".git").exists() {
-        anyhow::bail!("备份目录还不是 git 仓库，请先保存远端地址");
+        anyhow::bail!("同步目录还不是 git 仓库，请先保存远端地址");
     }
     run_git(vault, &["add", "-A"]).ok();
     let staged = git_diff_quiet(vault)?;
@@ -588,16 +588,16 @@ pub fn fix_restore_from_remote(vault: &Path, settings: &BackupSettings) -> Resul
         .unwrap_or_else(|| "docs-vault".into());
     let old = vault.with_file_name(format!("{base}.old-{stamp}"));
     if old.exists() {
-        anyhow::bail!("旧备份目录已存在：{}", old.display());
+        anyhow::bail!("旧同步目录已存在：{}", old.display());
     }
     std::fs::rename(vault, &old)
-        .with_context(|| format!("保留旧备份目录失败：{}", old.display()))?;
+        .with_context(|| format!("保留旧同步目录失败：{}", old.display()))?;
     let parent = vault.parent().unwrap_or_else(|| Path::new("."));
     run_git(
         parent,
         &["clone", "--branch", &settings.branch, remote, &vault.to_string_lossy()],
     )
-    .with_context(|| format!("从远端克隆失败；原备份目录已保留在 {}", old.display()))?;
+    .with_context(|| format!("从远端克隆失败；原同步目录已保留在 {}", old.display()))?;
     Ok(())
 }
 
@@ -653,19 +653,19 @@ pub fn humanize_error(raw: &str) -> String {
     }
 }
 
-/// 备份目录整体迁移：旧目录全部内容（含 .git）复制到新目录，旧目录保留不动。
+/// 同步目录整体迁移：旧目录全部内容（含 .git）复制到新目录，旧目录保留不动。
 pub fn migrate_vault(old: &Path, new: &Path) -> Result<()> {
     if !old.is_dir() {
-        anyhow::bail!("原备份目录不存在：{}", old.display());
+        anyhow::bail!("原同步目录不存在：{}", old.display());
     }
     std::fs::create_dir_all(new)
-        .with_context(|| format!("创建新备份目录失败：{}", new.display()))?;
+        .with_context(|| format!("创建新同步目录失败：{}", new.display()))?;
     if std::fs::read_dir(new)
         .map(|mut d| d.next().is_some())
         .unwrap_or(true)
     {
         anyhow::bail!(
-            "新备份目录已存在且非空：{}。请选择一个空目录（或不存在的路径）作为新备份目录",
+            "新同步目录已存在且非空：{}。请选择一个空目录（或不存在的路径）作为新同步目录",
             new.display()
         );
     }
@@ -822,7 +822,7 @@ fn write_vault_readme(
     let mut content = String::from("# docs-backup-manager 备份索引\n\n");
     content.push_str("> 本文件由 docs-backup-manager 自动维护（软件自身路径，非同步落点）。\n\n");
     content.push_str(&format!(
-        "- 备份目标：`{}`\n- 远端：{}\n- 生成时间：{}\n\n",
+        "- 同步目录：`{}`\n- 远端：{}\n- 生成时间：{}\n\n",
         vault.display(),
         settings.remote.as_deref().unwrap_or("（未配置，纯本地备份）"),
         now_string()
@@ -942,7 +942,7 @@ pub fn registry_upsert_origin_path(vault: &Path, name: &str, path: &str) -> Resu
 /// 历史无关（无共同祖先）抛 ERR_HISTORY_DIVERGED 专用错误。
 pub fn pull_vault(vault: &Path, settings: &BackupSettings) -> Result<()> {
     if !vault.join(".git").exists() {
-        anyhow::bail!("备份目录不是 git 仓库，请先在备份页保存远端地址");
+        anyhow::bail!("同步目录不是 git 仓库，请先在备份页保存远端地址");
     }
     let branch = &settings.branch;
     let origin_ref = format!("origin/{branch}");

@@ -156,7 +156,7 @@ export function BackupView() {
       toast.success(
         fixMode === "force_push"
           ? "已覆盖远端并建立跟踪，备份恢复正常"
-          : "已从远端恢复本机，旧备份目录保留为 .old-时间戳"
+          : "已从远端恢复本机，旧同步目录保留为 .old-时间戳"
       );
       setFixOpen(false);
       await refresh();
@@ -199,11 +199,11 @@ export function BackupView() {
         <div>
           <h1 className="app-page-title">备份</h1>
           <p className="app-page-subtitle">
-            备份目录 → 远端 git 仓库。同步操作在
+            同步目录 → 远端 git 仓库。同步操作在
             <button className="text-[var(--color-accent)] hover:underline" onClick={() => navigate("/center")}>
-              备份中心
+              同步
             </button>
-            。
+            页。
           </p>
         </div>
         <button
@@ -227,7 +227,7 @@ export function BackupView() {
                   {pushBadge()}
                 </div>
                 <div className="mt-3 grid grid-cols-[96px_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-                  <span className="text-[var(--color-text-muted)]">备份目录</span>
+                  <span className="text-[var(--color-text-muted)]">同步目录</span>
                   <span className="truncate font-mono text-[12px] text-[var(--color-text-secondary)]" title={vaultPath}>
                     {vaultPath || "—"}
                   </span>
@@ -252,7 +252,7 @@ export function BackupView() {
                 </div>
                 {!connected && (
                   <p className="mt-3 text-[12px] leading-[18px] text-[var(--color-text-muted)]">
-                    当前备份目录是普通文件夹。在下方填入 git 远端后，每轮同步完成会自动把整个备份仓 commit + push
+                    当前同步目录是普通文件夹。在下方填入 git 远端后，每轮同步完成会自动把整个同步目录 commit + push
                     到远端；也可以点"立即备份"手动触发。
                   </p>
                 )}
@@ -470,7 +470,7 @@ export function BackupView() {
                 <span className="min-w-0">
                   <span className="text-[13px] font-semibold text-[var(--color-text-primary)]">以远端为准，恢复本机</span>
                   <span className="mt-1 block text-[12px] leading-[18px] text-[var(--color-text-secondary)]">
-                    当前备份目录整个改名保留（<span className="font-mono">.old-时间戳</span>），再从远端重新克隆。本机尚未推送的内容都在旧目录里，不会丢失。
+                    当前同步目录整个改名保留（<span className="font-mono">.old-时间戳</span>），再从远端重新克隆。本机尚未推送的内容都在旧目录里，不会丢失。
                   </span>
                   <span className="mt-0.5 block text-[12px] leading-[18px] text-[var(--color-text-muted)]">
                     适用：远端已有其他设备推送的完整备份，要以它为准。
